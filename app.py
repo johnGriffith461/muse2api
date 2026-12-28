@@ -85,8 +85,22 @@ BUSY_RETRY_MIN_REMAINING = max(0.0, float(os.environ.get("MUSE2API_BUSY_RETRY_MI
 # For a while after any overload reply, video tasks run on two accounts at once and the
 # first finished video wins; the other attempt is cancelled.
 VIDEO_HEDGE = os.environ.get("MUSE2API_VIDEO_HEDGE", "1") != "0"
+# 额度快照多久算过期。免费号周额度一周才变一次，6 小时够用又不至于
+# 每 15 分钟就开一次浏览器去读设置面板（那会跟真实生成抢账号）。
+QUOTA_REFRESH_SEC = int(os.environ.get("MUSE2API_QUOTA_REFRESH_SEC", str(6 * 3600)))
+# 用量已经很高时，6 小时的快照太粗：额度随时会在两次刷新之间撞墙。
+# 超过阈值就缩短到 30 分钟一刷，让面板和调度都能及时看到真实余量。
+QUOTA_REFRESH_MIN_SEC = int(os.environ.get("MUSE2API_QUOTA_REFRESH_MIN_SEC", str(1800)))
+QUOTA_REFRESH_AT_PCT = int(os.environ.get("MUSE2API_QUOTA_REFRESH_AT_PCT", "70"))
+# 一次都没读成功过（面板结构变了之类）时的重试间隔：读一次要开浏览器，
+# 每 15 分钟硬试一次会持续跟真实生成抢账号。
+QUOTA_RETRY_AFTER_FAIL_SEC = int(
+    os.environ.get("MUSE2API_QUOTA_RETRY_AFTER_FAIL_SEC", str(3 * 3600)))
 VIDEO_HEDGE_WINDOW = max(0.0, float(os.environ.get("MUSE2API_VIDEO_HEDGE_WINDOW", "1200")))
 VIDEO_HEDGE_LEASE_TIMEOUT = max(0.1, float(os.environ.get("MUSE2API_VIDEO_HEDGE_LEASE_TIMEOUT", "5")))
+# 进度到这个值才认定"上游已经真的开始生成"：低于它的那一路取消掉不占额度，
+# 高于它说明 muse 侧已经在跑，哪怕我们不用这条片，秒数也已经扣了。
+HEDGE_LATE_CLIP_MIN_PROGRESS = int(os.environ.get("MUSE2API_HEDGE_LATE_CLIP_PROGRESS", "30"))
 _OVERLOAD_LOCK = threading.Lock()
 _last_overload = 0.0
 
@@ -207,7 +221,8 @@ class AccountPoolManager:
                 rotate: bool = True, force_rotate: bool = False,
                 timeout: float | None = 60.0, record_use: bool = True,
                 kind: str | None = None, extra_exclude: set[str] | None = None,
-                avoid_proxies: set[str] | None = None) -> dict:
+                avoid_proxies: set[str] | None = None,
+                clip_seconds: int | None = None) -> dict:
         deadline = None if timeout is None else time.monotonic() + timeout
         extra = set(extra_exclude or ())
         with self.cond:
@@ -220,6 +235,11 @@ class AccountPoolManager:
                     acc = self.store.get_account(account_id)
                     if not acc or not acc.get("enabled", True):
                         raise MuseAuthError(f"指定账号 {account_id} 不存在或已禁用")
+                    if self.store.is_quota_cooling(acc):
+                        wake = self.store.format_cooldown_wake(
+                            int(acc.get("quota_cooldown_until") or 0))
+                        raise MuseQuotaExhaustedError(
+                            f"指定账号周额度用尽，{wake} 后恢复")
                     if kind == "video" and self.store.is_video_cooling(acc):
                         raise MuseQuotaExhaustedError("指定账号的视频处于冷却中，请稍后再试")
                     if account_id not in self.busy_accounts:
@@ -237,6 +257,8 @@ class AccountPoolManager:
                     )
                     if kind is not None:
                         pick_kw["kind"] = kind
+                    if clip_seconds is not None:
+                        pick_kw["clip_seconds"] = clip_seconds
                     if avoid_proxies:
                         pick_kw["avoid_proxies"] = avoid_proxies
                     acc = self.store.pick_account(**pick_kw)
@@ -247,6 +269,15 @@ class AccountPoolManager:
                 live = [a for a in self.store.accounts if a.get("enabled", True) and a.get("cookies")]
                 if not live:
                     raise MuseAuthError("没有可用账号，请先在管理页面导入 cookie")
+                if not account_id and all(self.store.is_quota_cooling(a) for a in live):
+                    earliest = self.store.earliest_quota_cooldown()
+                    if earliest and earliest > int(time.time()):
+                        wake = self.store.format_cooldown_wake(earliest)
+                        left = max(60, earliest - int(time.time()))
+                        span = (f"约 {round(left / 86400, 1)} 天后"
+                                if left >= 86400 else f"约 {max(1, int(left / 3600))} 小时后")
+                        raise MuseQuotaExhaustedError(
+                            f"所有账号的本周 tokens 额度均已用尽，最早{span}（{wake}）恢复")
                 # Busy leases may free up; IDs excluded for this attempt never will.
                 if not account_id and extra and all(a["id"] in extra for a in live):
                     raise MuseGenerationError("本次任务没有其他可用账号")
@@ -1447,7 +1478,8 @@ def _run_generation(prompt: str, kind: str, timeout: int,
                     account_id: str | None = None, on_progress=None,
                     reference_image: str | None = None,
                     reference_images: list[str] | None = None,
-                    on_acquired=None, on_account=None, on_queue=None, on_error=None) -> tuple[dict, str | None]:
+                    on_acquired=None, on_account=None, on_queue=None, on_error=None,
+                    clip_seconds: int | None = None) -> tuple[dict, str | None]:
     if not any(a.get("enabled", True) and a.get("cookies") for a in store.accounts):
         raise MuseGenerationError("没有可用的生成账号，请检查账号池")
     queue_timeout = QUEUE_POLICY.settings()["queue_timeout"]
@@ -1462,13 +1494,14 @@ def _run_generation(prompt: str, kind: str, timeout: int,
         # Both slots now belong to the two parallel attempts, which release them.
         return _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image,
                                       reference_images, on_acquired, on_account, on_queue,
-                                      on_error, queued, queue_timeout)
+                                      on_error, queued, queue_timeout, clip_seconds)
     try:
         return _run_generation_locked(prompt, kind, timeout, account_id,
                                       on_progress, reference_image, reference_images,
                                       on_acquired=on_acquired, on_account=on_account,
                                       on_queue=on_queue, on_error=on_error,
-                                      queued=queued, queue_timeout=queue_timeout)
+                                      queued=queued, queue_timeout=queue_timeout,
+                                      clip_seconds=clip_seconds)
     finally:
         GEN_LOCK.release()
 
@@ -1495,7 +1528,8 @@ def _hedge_error(errors: list[BaseException]) -> BaseException:
 
 
 def _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image, reference_images,
-                           on_acquired, on_account, on_queue, on_error, queued, queue_timeout):
+                           on_acquired, on_account, on_queue, on_error, queued, queue_timeout,
+                           clip_seconds=None):
     """Run one video on two accounts at once; the first delivered video wins.
 
     The caller already holds two GEN_LOCK slots; each branch releases one.
@@ -1520,19 +1554,47 @@ def _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image, 
             best_progress[0] = value
         _generation_callback(on_progress, value)
 
+    prog = [0, 0]
+    acc_ids: list[str | None] = [None, None]
+
+    def progress_for(index: int):
+        def cb(value):
+            prog[index] = max(prog[index], value)
+            progress_max(value)
+        return cb
+
+    def account_for(index: int):
+        def cb(acc_id, attempt=1):
+            acc_ids[index] = acc_id
+            _generation_callback(on_account, acc_id, attempt)
+        return cb
+
     def branch(index: int):
+        ok = False
         try:
             res = _run_generation_locked(
-                prompt, kind, timeout, None, progress_max, reference_image, reference_images,
-                on_acquired=acquired_once, on_account=on_account,
+                prompt, kind, timeout, None, progress_for(index), reference_image, reference_images,
+                on_acquired=acquired_once, on_account=account_for(index),
                 on_queue=on_queue if index == 0 else None,
                 on_error=on_error, queued=queued if index == 0 else 0.0,
                 queue_timeout=queue_timeout if index == 0 else VIDEO_HEDGE_LEASE_TIMEOUT,
-                stop_event=stops[index])
+                stop_event=stops[index], clip_seconds=clip_seconds)
+            ok = True
             results.put((index, True, res))
         except BaseException as exc:  # noqa: BLE001 - reported to the waiting caller
             results.put((index, False, exc))
         finally:
+            # 输掉的那一路如果在被取消前已经在 muse 侧开始生成，额度是真扣了的。
+            # 只按"确实开始生成"（进度过阈值）才补记，避免把没提交成功的也算进去；
+            # 不记的话会长期低估占用，往"看着还有余量"的号继续派活，撞墙再硬失败一次。
+            if (kind == "video" and not ok and acc_ids[index]
+                    and prog[index] >= HEDGE_LATE_CLIP_MIN_PROGRESS):
+                try:
+                    store.record_video_success(acc_ids[index], clip_seconds)
+                    log.info("【并行生成】第 %d 路已被取消但已开始生成，按 %s 秒补记额度占用（账号 %s）",
+                             index + 1, clip_seconds, acc_ids[index])
+                except Exception:  # noqa: BLE001
+                    pass
             GEN_LOCK.release()
 
     log.warning("【并行生成】muse.ai 近 %.0f 分钟内出现过载，本次视频同时在 2 个账号上生成，先出片者为准",
@@ -1557,7 +1619,9 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     reference_images: list[str] | None = None,
                     deadline=None, on_acquired=None, on_account=None,
                     on_queue=None, on_error=None, queued=0.0, queue_timeout=None,
-                    stop_event: threading.Event | None = None) -> tuple[dict, str | None]:
+                    stop_event: threading.Event | None = None,
+                    clip_seconds: int | None = None) -> tuple[dict, str | None]:
+    """clip_seconds: 本次请求的视频时长，用于按秒扣视频额度。"""
     def cancelled() -> bool:
         return stop_event is not None and stop_event.is_set()
 
@@ -1580,7 +1644,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
 
     tried_ids: set[str] = set()
     tried_proxies: set[str] = set()
-    cur_acc = lease(account_id=account_id, preferred_id=None, rotate=True, kind=kind)
+    cur_acc = lease(account_id=account_id, preferred_id=None, rotate=True, kind=kind,
+                    clip_seconds=clip_seconds)
     if deadline is None:
         deadline = time.monotonic() + max(1, timeout)
     last_exc = None
@@ -1641,7 +1706,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 try:
                     alt = lease(rotate=True, force_rotate=True, kind=kind,
                                 extra_exclude=None if busy else tried_ids,
-                                avoid_proxies=None if busy else tried_proxies)
+                            avoid_proxies=None if busy else tried_proxies,
+                            clip_seconds=clip_seconds)
                 except (MuseAuthError, MuseGenerationError) as lease_err:
                     raise (lease_err if isinstance(lease_err, MuseQuotaExhaustedError) else last_exc)
                 cur_acc = alt
@@ -1679,7 +1745,10 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                                       reference_image=reference_image, **engine_kwargs)
                 store.mark(cur_acc["id"], True, "")
                 if kind == "video":
-                    res["video_completed_at"] = store.record_video_success(cur_acc["id"])
+                    # 按真实时长记账：30 秒视频吃三次 10 秒的额度，
+                    # 不按秒记账就会把已经满的号反复派活、反复硬失败。
+                    res["video_completed_at"] = store.record_video_success(
+                        cur_acc["id"], res.get("duration_sec") or clip_seconds)
                 _sync_cookies(cur_acc["id"])
                 return res, cur_acc["id"]
             except Exception as exc:  # noqa: BLE001 - dispatched below
@@ -1721,7 +1790,13 @@ def _record_generation_failure(cur_acc: dict, exc: Exception, kind: str = "video
         engine.close_current_page()
         return exc
     if isinstance(exc, MuseQuotaExhaustedError):
-        if kind == "video":
+        # 先判断是不是「整周 tokens 用尽」：这个墙对文本、图片、视频一起生效，
+        # 撞上就必须冻结整个账号，只冻视频会让图片请求继续打过去白撞。
+        if store.is_weekly_token_reason(str(exc)):
+            until = store.mark_quota_cooldown(cur_acc["id"], str(exc))
+            log.warning("【周额度冷却】账号 %s 本周 tokens 用尽，暂停全部调度至 %s",
+                        cur_acc["id"], store.format_cooldown_wake(until))
+        elif kind == "video":
             weekly = str(exc).startswith("视频周额度已耗尽") or store.is_weekly_video_quota_reason(str(exc))
             until = store.mark_video_cooldown(cur_acc["id"], str(exc), mode="weekly" if weekly else "quota")
             wake_str = store.format_cooldown_wake(until)
@@ -1729,7 +1804,8 @@ def _record_generation_failure(cur_acc: dict, exc: Exception, kind: str = "video
             log.warning("【额度冷却】账号 %s 触发 %s 视频额度上限，已自动冷却至 %s",
                         cur_acc["id"], kind_label, wake_str)
         else:
-            store.mark(cur_acc["id"], True, f"额度受限: {str(exc)[:180]}")
+            # 文本/图片出现的短时限流，给一个短冷却再复探，别每轮都撞。
+            store.touch_keepalive(cur_acc["id"], None, f"额度受限: {str(exc)[:180]}")
         try:
             engine.reset_thread()
         except Exception:
@@ -2065,7 +2141,8 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
                 store.update_task(task["id"], progress=p)
             res, acc_id = _run_generation(prompt, "video", timeout, on_progress=prog_cb,
                                           reference_images=ref_images, on_acquired=_on_acquired, on_account=timing.account,
-                on_queue=timing.queued, on_error=timing.error)
+                on_queue=timing.queued, on_error=timing.error,
+                clip_seconds=video_seconds(req_dur))
             vurl = media_url(res["filename"])
             store.update_task(task["id"], status="completed", progress=100, account=acc_id,
                               **timing.finish(),
@@ -2766,10 +2843,62 @@ def add_account(req: AccountRequest, _=Depends(auth)):
     # 只要有一个账号把核心 cookie 凑齐就算通过（批量时按整体判断）
     missing = [n for n in ESSENTIAL_COOKIES
                if not any(n in c for c in seen)]
+
+    # 导入即验活：cookie 齐全的账号立刻跑一次真实会话检测。
+    # 不做的话，一个坏号会一直躺在池子里，直到你真正调用生成时才失败，
+    # 而那时已经影响业务了。这里失败只标记状态，不回滚导入。
+    verified: list[dict] = []
+    if not missing:
+        for account in added:
+            aid = account["id"]
+            try:
+                r = _quick_verify_account(aid)
+            except Exception as exc:  # noqa: BLE001
+                r = {"ok": False, "message": f"验活异常: {str(exc)[:120]}"}
+            verified.append({"id": aid, "label": account["label"], **r})
+            if not r.get("ok"):
+                log.warning("导入验活未通过 %s: %s", account["label"],
+                            r.get("message"))
+
+    # 验活结论只作参考，不写进 warning：导入当下网络抖动、上游限流都会让
+    # 验活失败，把它当成"号坏了"会让每一次正常导入都弹告警。
+    # 真正的废弃由随后的自动保活判定（ok=False 会每轮重试自愈）。
+    dead = [v for v in verified if not v.get("ok")]
+    warn_parts: list[str] = []
+    if missing:
+        warn_parts.append(f"缺少核心 cookie：{', '.join(missing)}")
     return {"added": added, "count": len(added),
             "essential_missing": missing,
-            "warning": (f"缺少核心 cookie：{', '.join(missing)}，该账号可能无法生成"
-                        if missing else "")}
+            "verified": verified,
+            "verify_failed": [v["label"] for v in dead],
+            "warning": "；".join(warn_parts)}
+
+
+def _quick_verify_account(aid: str) -> dict:
+    """导入后的轻量验活：只确认会话有效，不读额度（额度慢且不必要）。
+
+    验活失败**不写 ok=False**：导入当下网络抖动、上游限流、代理刚切都会失败，
+    把号直接标成"异常"会让它被当成废号，而其实只是这次没连上。
+    真正的废弃交给随后的自动保活判定（ok=False 会每轮重试自愈）。
+    """
+    acc = store.get_account(aid)
+    if not acc:
+        return {"ok": False, "message": "账号不存在"}
+    try:
+        with GEN_LOCK:
+            engine.start()
+            engine.refresh(acc["cookies"], acc.get("cookies_exp"),
+                           account_id=aid)
+            _sync_cookies(aid)
+        store.mark(aid, True, "导入验活通过")
+        return {"ok": True, "message": "会话有效"}
+    except MuseAuthError as exc:
+        # 明确 401 才可能是真废，但也先只留痕，给保活一次自愈机会。
+        store.touch_keepalive(aid, None, f"导入验活未通过: {str(exc)[:160]}")
+        return {"ok": False, "message": str(exc)[:200]}
+    except Exception as exc:  # noqa: BLE001
+        store.touch_keepalive(aid, None, f"导入验活未确认: {str(exc)[:120]}")
+        return {"ok": False, "message": f"未确认: {str(exc)[:120]}"}
 
 
 # One short-lived receipt per account; credentials are represented only by a hash.
@@ -3005,7 +3134,9 @@ async def clear_account_cooldown(aid: str, _=Depends(auth)):
     if not store.get_account(aid):
         raise HTTPException(404, "账号不存在")
     store.clear_video_cooldown(aid)
-    return {"ok": True}
+    store.clear_quota_cooldown(aid)
+    store.touch_keepalive(aid, None, "已手动解除冷却")
+    return {"ok": True, "cleared": ["video", "quota"]}
 
 
 @app.post("/admin/quota")
@@ -3292,6 +3423,12 @@ def _probe_account_sync(aid: str, check_quota: bool = False) -> dict:
         with _account_operation(aid) as acc:
             if not acc.get("cookies"):
                 return {"ok": False, "id": aid, "label": acc.get("label", aid), "error": "账号无有效 cookie"}
+            quota = None
+            if check_quota:
+                # 先记"尝试过"再真去读：读失败（页面结构变了、超时）也要留痕，
+                # 否则 checked_at 永远为 0，每 15 分钟就重开一次浏览器，
+                # 白白跟真实生成抢账号和 CPU。
+                store.update_account(aid, quota_attempt_at=int(time.time()))
             res = engine.renew_session_http(acc["cookies"], acc.get("cookies_exp"), wake_vm=True,
                                             **({"proxy": _account_proxy(acc)} if _account_proxy(acc) else {}))
             store.update_account(
@@ -3364,11 +3501,33 @@ async def run_keepalive_all(force: bool = False) -> dict:
                 label = a.get("label", aid)
                 exp_at = a.get("expires_at")
                 last_ka = a.get("last_keepalive") or 0
+                q = a.get("quota") or {}
+                age = now - int(q.get("checked_at") or 0)
+                # 额度快照按时效 + 用量双重判断：只按时效的话，一天跑 500 张图
+                # 的号在两次刷新之间就会撞墙；只按用量又会在闲时不刷新、
+                # 重置后一直显示旧的 100%。
+                quota_used = int(q.get("weekly_used_pct") or 0)
+                quota_stale = (
+                    age > QUOTA_REFRESH_SEC
+                    or (age > QUOTA_REFRESH_MIN_SEC
+                        and quota_used >= QUOTA_REFRESH_AT_PCT)
+                )
+                # 从没读到过额度（例如面板结构变了、一律失败）时，
+                # 按"上次尝试时间"退避，别每轮都重开浏览器。
+                if not q.get("checked_at"):
+                    tried_at = int(a.get("quota_attempt_at") or 0)
+                    quota_stale = (now - tried_at) > QUOTA_RETRY_AFTER_FAIL_SEC
 
                 needs_run = (
                     force
                     or not last_ka
                     or bool(a.get("one_tap_due"))
+                    # 额度快照过期也要跑一轮：不刷新的话面板上的周用量会一直是
+                    # 导入那一刻的旧值，看不出哪个号已经撞墙。
+                    or quota_stale
+                    # 已判定异常的账号每轮都重试自愈，不再等 6 小时。
+                    # 上游会话经常是"抖动一下就好"，等 6 小时等于白扔一个号。
+                    or a.get("ok") is False
                     or ((now - last_ka) > 6 * 3600 and
                         (not exp_at or exp_at - now < 36 * 3600 or
                          a.get("ok") is not True))
@@ -3378,7 +3537,10 @@ async def run_keepalive_all(force: bool = False) -> dict:
                     continue
 
                 log.info("【自动保活】正在为账号 %s (%s) 执行静默续期与 VM 唤醒...", label, aid)
-                res = await asyncio.to_thread(_probe_account_sync, aid, False)
+                # 每轮顺带刷新一次额度：不刷的话 quota 永远是导入那一刻的快照，
+                # 面板上「已用 %」会骗人，也看不出周额度什么时候真的撞墙。
+                # 只在拿到锁时读，读不到就算了，绝不阻塞保活本身。
+                res = await asyncio.to_thread(_probe_account_sync, aid, bool(quota_stale))
                 results.append(res)
                 log.info("【自动保活】账号 %s 执行结果: ok=%s expires_at=%s", label, res.get("ok"), res.get("expires_at"))
                 await asyncio.sleep(0.5)

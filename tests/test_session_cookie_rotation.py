@@ -101,11 +101,14 @@ assert reported == [("acc-x", NEW)], reported
 print("PASS ensure_page uses and reports the rotated cookie")
 
 # A non-assigned response with no changed cookie stays a non-auth failure.
-acc3 = app.store.add_account({"hatch_sess": NEW}, label="steady", cookies_exp={})
+# 必须用一个新的会话值：同一个 hatch_sess 代表同一个 muse 号，
+# 导入去重会把重复导入原地合并（这是有意为之，另见导入去重测试）。
+STEADY = "sess-steady"
+acc3 = app.store.add_account({"hatch_sess": STEADY}, label="steady", cookies_exp={})
 get, _ = fake_session_server()
 with patch("requests.get", side_effect=get):
     app._renew_and_persist(acc3["id"], wake_vm=False, force=True)
 after = app.store.get_account(acc3["id"])
-assert after["cookies"]["hatch_sess"] == NEW and after.get("ok") is not False
+assert after["cookies"]["hatch_sess"] == STEADY and after.get("ok") is not False
 print("PASS steady session untouched")
 print("ALL SESSION COOKIE ROTATION TESTS PASSED")

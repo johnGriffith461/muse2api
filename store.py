@@ -37,9 +37,14 @@ EPHEMERAL_AUTH_COOKIES = frozenset({
 #   - hatch_sess 寿命 30 天（/api/session 仅续签 48h hatch_vml，不延长 hatch_sess），剩 <15 天提前续签
 #   - hatch_native_auth_device 寿命 30 天，剩 <15 天提前续签
 #   - __Host-hatch_one_tap 寿命 90 天，剩 <30 天提前续签
-SESS_RENEW_THRESHOLD = 15 * 86400
-DEVICE_RENEW_THRESHOLD = 15 * 86400
-ONETAP_RENEW_THRESHOLD = 30 * 86400
+# 续签阈值：原值 15 天，意味着导入后的前 15 天完全不尝试续签，
+# 中途被上游踢掉只能等下次调用失败才发现。
+# 实测 One-Tap 续签会把 hatch_sess 重新签成完整 30 天、one_tap 重新签成 90 天
+# （29.98d -> 30.00d / 89.98d -> 90.00d），所以"越早续越赚"，没有副作用。
+# 拉到 25 天：导入后第 5 天就会跑第一次续签，把自愈窗口提前 10 天。
+SESS_RENEW_THRESHOLD = 25 * 86400
+DEVICE_RENEW_THRESHOLD = 25 * 86400
+ONETAP_RENEW_THRESHOLD = 80 * 86400
 
 
 def _is_pos(v) -> bool:
@@ -182,6 +187,22 @@ class Store:
             aid = uuid.uuid4().hex[:12]
             ck, exp = clean_auth_cookies(cookies, cookies_exp)
             now = int(time.time())
+            # 同一个 muse 号重复导入会变成两个账号抢同一份会话：
+            # 轮转会把它当两个号派活，实际只有一个号在扣额度，
+            # 而且两边续签会互相顶掉对方的 hatch_sess。
+            # 用 hatch_sess 做身份指纹，命中就原地更新而不是新增。
+            fp = ck.get("hatch_sess") or ""
+            if fp:
+                for a in self.accounts:
+                    if (a.get("cookies") or {}).get("hatch_sess") == fp:
+                        a["cookies"] = ck
+                        a["cookies_exp"] = exp
+                        a["expires_at"] = account_expiry(exp, a.get("expiry_anchor") or a.get("created_at"))
+                        if label:
+                            a["label"] = label
+                        a["enabled"] = True
+                        _write(self.cfg.accounts_file, self.accounts)
+                        return a
             acc = {"id": aid, "label": label or aid, "cookies": ck,
                    "cookies_exp": exp, "expires_at": account_expiry(exp, now),
                    "expiry_anchor": None,
@@ -226,9 +247,24 @@ class Store:
                 v_until = int(a.get("video_cooldown_until") or 0)
                 item["video_24h_count"] = len(vts)
                 item["video_next_slot_at"] = (min(vts) + 86400) if vts else None
+                # 真实预算按秒：面板和调度都看这个，别再看「条数」。
+                sec_used = self.video_seconds_used(a, now)
+                item["video_sec_used"] = sec_used
+                item["video_sec_budget"] = self.VIDEO_FREE_BUDGET_SEC
+                item["video_sec_left"] = max(0, self.VIDEO_FREE_BUDGET_SEC - sec_used)
+                clips = self._prune_video_clips(a, now)
+                item["video_clip_count_7d"] = len(clips)
+                item["video_next_slot_at"] = (
+                    self.video_budget_wake_ts(a, self.VIDEO_ASSUMED_CLIP_SEC, now) or None
+                ) if sec_used >= self.VIDEO_FREE_BUDGET_SEC else item["video_next_slot_at"]
                 item["video_cooldown_until"] = v_until if v_until > now else None
                 item["video_cooldown_left"] = max(0, v_until - now)
                 item["video_cooldown_reason"] = (a.get("video_cooldown_reason") or "") if v_until > now else ""
+                q_until = int(a.get("quota_cooldown_until") or 0)
+                item["quota_cooldown_until"] = q_until if q_until > now else None
+                item["quota_cooldown_left"] = max(0, q_until - now)
+                item["quota_cooldown_reason"] = (
+                    (a.get("quota_cooldown_reason") or "") if q_until > now else "")
                 out.append(item)
             return out
 
@@ -240,17 +276,29 @@ class Store:
             return len(self.accounts) != n
 
     VIDEO_WINDOW_SEC = 86400
+    # 免费号当前的真实视频限额是「滚动 7 天约 120 秒」，不是「24 小时 N 条」：
+    # 约等于 12 条 10 秒或 4 条 30 秒就满，而且触发时周 tokens 通常还剩 30–40%。
+    # 所以必须按秒记账——否则一条 30 秒视频和一条 4 秒视频被当成等价，
+    # 调度器会一直往已经满的号上派活，每次都是用户可见的硬失败。
+    VIDEO_BUDGET_WINDOW_SEC = 7 * 86400
+    VIDEO_FREE_BUDGET_SEC = int(os.environ.get("MUSE2API_VIDEO_WEEKLY_SECONDS", "120"))
+    VIDEO_ASSUMED_CLIP_SEC = 10          # 只知道条数、不知道时长时按 10 秒保守估
     VIDEO_WEEKLY_COOLDOWN_SEC = 7 * 86400  # 命中过去/最近 7 天视频额度上限时冷却 7 天
     VIDEO_REGION_COOLDOWN_SEC = 12 * 3600  # 命中账号/出口地区不支持视频生成时冷却 12 小时（改代理自动解除）
     VIDEO_QUOTA_MIN_COOLDOWN = 1800      # 至少冷却 30 分钟
     VIDEO_QUOTA_MAX_COOLDOWN = 6 * 3600  # 普通 24h 额度单次最长冷却 6 小时后自动复探
     VIDEO_QUOTA_BUFFER_SEC = 300         # 超过 24h 最旧记录再多留 5 分钟缓冲
     VIDEO_TIMEOUT_SHORT_COOLDOWN = 1200  # 新号偶发超时冷却 20 分钟
-    VIDEO_TIMEOUT_HIGH_USAGE = 25        # 24h 已跑 >=25 条再超时视为大概率额度满
+    VIDEO_TIMEOUT_HIGH_USAGE = 25        # 24h 已跑 >=25 条再超时视为大概率额度满（旧号兼容）
+    VIDEO_TIMEOUT_HIGH_RATIO = 0.75      # 7天视频秒数已用 >=75% 再超时 → 大概率额度满
 
     _WEEKLY_QUOTA_RE = re.compile(
         r"(?:过去|最近|近|滚动)?\s*7\s*天|一周|本周|每周|"
         r"(?:past|last|rolling)\s*7\s*days?|\b7[\s-]*days?\b|\bweekly\b",
+        re.I,
+    )
+    _24H_QUOTA_RE = re.compile(
+        r"24\s*(?:小时|h|hr|hrs|hour)|滚动\s*24|\brolling\s*24\b|\bdaily\b|当天",
         re.I,
     )
     _QUOTA_TEXT_RE = re.compile(
@@ -262,6 +310,34 @@ class Store:
     @classmethod
     def is_weekly_video_quota_reason(cls, reason: str) -> bool:
         return bool(reason and cls._WEEKLY_QUOTA_RE.search(reason))
+
+    # 周 tokens 额度（约 1 亿/周）与视频秒数是两套独立的墙：
+    # 视频满了图片还能跑，周 tokens 满了就什么都不能跑。
+    # 之前只有视频有账号级冷却，周 tokens 撞墙后账号照样被反复派活，
+    # 每次都是用户可见的硬失败。
+    _WEEKLY_TOKEN_RE = re.compile(
+        r"(?:weekly|week)[^.\n]{0,24}(?:token|usage|quota|limit)[^.\n]{0,30}"
+        r"(?:exhausted|reached|exceeded|used\s*up|limit|depleted)|"
+        r"(?:token|usage)\s*(?:limit|quota)[^.\n]{0,30}(?:reached|exceeded|exhausted)|"
+        r"(?:额度|配额|用量|令牌|符元)[^。！？!?\n]{0,16}(?:已|已经)?(?:耗尽|用完|用尽|已满)|"
+        r"(?:本周|每周|一周)[^。！？!?\n]{0,20}(?:额度|配额|用量|令牌)[^。！？!?\n]{0,16}"
+        r"(?:耗尽|用完|用尽|达(?:到)?上限|已满)|"
+        r"out\s+of\s+(?:weekly\s+)?(?:tokens?|credits?)|"
+        r"\binsufficient[_\s]quota\b",
+        re.I,
+    )
+
+    @classmethod
+    def is_weekly_token_reason(cls, reason: str) -> bool:
+        """判断这次失败是不是「整周 tokens 用尽」——它要冻结账号的全部能力。"""
+        if not reason:
+            return False
+        # 视频限额的消息里也带「额度已耗尽」，但那只挡视频，不挡图片和文本，
+        # 混在一起会把还能出图的号误冻一整周。
+        if re.search(r"(?:视频|影片|媒体|video|media)", reason, re.I) and not re.search(
+                r"(?:文本|对话|聊天|图片|token|令牌|符元|chat|text|image)", reason, re.I):
+            return False
+        return bool(cls._WEEKLY_TOKEN_RE.search(reason))
 
     _REGION_VIDEO_RE = re.compile(
         r"(?:国家|(?:所在|当前)[^。！？!?\n]{0,8}地区)[^。！？!?\n]{0,28}(?:不支持|不提供|不可用|暂不支持|未开放|无法使用)|"
@@ -288,6 +364,59 @@ class Store:
         raw = acc.get("video_timestamps") or []
         cleaned = sorted(int(x) for x in raw if isinstance(x, (int, float)) and int(x) > cutoff)
         return cleaned
+
+    def _prune_video_clips(self, acc: dict, now: float | None = None) -> list[dict]:
+        """滚动 7 天内每条视频的 (完成时间, 时长秒)，按时间升序。
+
+        video_clips 是权威记账；老账号只有 video_timestamps（仅保留 24h），
+        缺时长时按 VIDEO_ASSUMED_CLIP_SEC 保守补记，宁可高估占用。
+        """
+        cur = int(now if now is not None else time.time())
+        cutoff = cur - self.VIDEO_BUDGET_WINDOW_SEC
+        raw = acc.get("video_clips") or []
+        clips: list[dict] = []
+        for c in raw:
+            if not isinstance(c, dict):
+                continue
+            ts = c.get("ts")
+            if not isinstance(ts, (int, float)):
+                continue
+            sec = c.get("sec")
+            try:
+                sec = int(sec)
+            except (TypeError, ValueError):
+                sec = self.VIDEO_ASSUMED_CLIP_SEC
+            clips.append({"ts": int(ts), "sec": max(1, sec)})
+        if not clips:
+            clips = [{"ts": ts, "sec": self.VIDEO_ASSUMED_CLIP_SEC}
+                     for ts in self._prune_video_ts(acc, now)]
+        return sorted((c for c in clips if c["ts"] > cutoff), key=lambda c: c["ts"])
+
+    def video_seconds_used(self, acc: dict, now: float | None = None) -> int:
+        """滚动 7 天已占用的视频秒数。"""
+        return sum(c["sec"] for c in self._prune_video_clips(acc, now))
+
+    def video_budget_wake_ts(self, acc: dict, need: int = 0,
+                             now: float | None = None) -> int:
+        """算出还要等多久，滚动 7 天窗口才会腾出足够秒数。
+
+        视频额度是按秒滚出的：一次拒绝对外表现为「7 天额度用尽」，
+        但实际只要最旧的若干条滚出窗口就能继续，不必死等满 7 天。
+        """
+        cur = int(now if now is not None else time.time())
+        clips = self._prune_video_clips(acc, cur)
+        used = sum(c["sec"] for c in clips)
+        budget = self.VIDEO_FREE_BUDGET_SEC
+        need = max(int(need or 0), self.VIDEO_ASSUMED_CLIP_SEC)
+        if used + need <= budget:
+            return cur
+        deficit = used + need - budget
+        freed = 0
+        for c in clips:
+            freed += c["sec"]
+            if freed >= deficit:
+                return c["ts"] + self.VIDEO_BUDGET_WINDOW_SEC + self.VIDEO_QUOTA_BUFFER_SEC
+        return cur + self.VIDEO_WEEKLY_COOLDOWN_SEC
 
     @staticmethod
     def _weekly_reset_ts(acc: dict) -> int:
@@ -316,13 +445,79 @@ class Store:
         cur = now if now is not None else time.time()
         return (acc.get("video_cooldown_until") or 0) > cur
 
-    def earliest_video_cooldown(self, exclude_ids: set[str] | None = None) -> int | None:
+    # ---- 周 tokens 额度冷却（账号级，冻结全部能力） ----
+    WEEKLY_TOKEN_MIN_COOLDOWN = 1800
+    WEEKLY_TOKEN_MAX_COOLDOWN = 8 * 86400
+
+    def is_quota_cooling(self, acc: dict, now: float | None = None) -> bool:
+        cur = now if now is not None else time.time()
+        return (acc.get("quota_cooldown_until") or 0) > cur
+
+    def mark_quota_cooldown(self, aid: str, reason: str) -> int:
+        """周 tokens 用尽：整个账号停用到周重置，不再派任何任务。
+
+        能读到 weekly_reset 就精确停在重置时刻；读不到才用 7 天兜底。
+        周额度不会因为等一会儿就恢复，短冷却只会反复撞墙。
+        """
+        with _LOCK:
+            now = int(time.time())
+            until = now + self.WEEKLY_TOKEN_MAX_COOLDOWN
+            for a in self.accounts:
+                if a["id"] != aid:
+                    continue
+                reset_ts = self._weekly_reset_ts(a)
+                if reset_ts and reset_ts > now:
+                    until = min(reset_ts + self.VIDEO_QUOTA_BUFFER_SEC,
+                                now + self.WEEKLY_TOKEN_MAX_COOLDOWN)
+                a["quota_cooldown_until"] = int(until)
+                a["quota_cooldown_reason"] = (reason or "")[:200]
+                a["quota_streak"] = int(a.get("quota_streak") or 0) + 1
+                # 不动 ok 字段：号本身是好的，只是这周额度用完了。
+                a["note"] = (f"⏳ 周额度用尽，暂停全部调度至 "
+                             f"{self.format_cooldown_wake(int(until), now)}: {(reason or '')[:120]}")
+                a["checked_at"] = now
+                break
+            _write(self.cfg.accounts_file, self.accounts)
+            return int(until)
+
+    def clear_quota_cooldown(self, aid: str) -> bool:
+        with _LOCK:
+            changed = False
+            for a in self.accounts:
+                if a["id"] == aid:
+                    a["quota_cooldown_until"] = 0
+                    a["quota_cooldown_reason"] = ""
+                    a["quota_streak"] = 0
+                    a["quota_cooldown_cleared_at"] = int(time.time())
+                    if (a.get("note") or "").startswith("⏳ 周额度"):
+                        a["note"] = "已手动解除周额度冷却"
+                    changed = True
+                    break
+            if changed:
+                _write(self.cfg.accounts_file, self.accounts)
+            return changed
+
+    def earliest_quota_cooldown(self, exclude_ids: set[str] | None = None) -> int | None:
         with _LOCK:
             now = int(time.time())
             excl = set(exclude_ids or [])
             live = [a for a in self.accounts
                     if a.get("enabled", True) and a.get("cookies")
                     and a.get("ok") is not False and a["id"] not in excl]
+            if not live:
+                return None
+            if any((a.get("quota_cooldown_until") or 0) <= now for a in live):
+                return 0
+            return min(int(a.get("quota_cooldown_until") or 0) for a in live)
+
+    def earliest_video_cooldown(self, exclude_ids: set[str] | None = None) -> int | None:
+        with _LOCK:
+            now = int(time.time())
+            excl = set(exclude_ids or [])
+            live = [a for a in self.accounts
+                    if a.get("enabled", True) and a.get("cookies")
+                    and a.get("ok") is not False and a["id"] not in excl
+                    and (a.get("quota_cooldown_until") or 0) <= now]
             if not live:
                 return None
             if any((a.get("video_cooldown_until") or 0) <= now for a in live):
@@ -337,18 +532,32 @@ class Store:
                 a.get("enabled", True) and a.get("cookies")
                 and a.get("ok") is not False
                 and a["id"] not in excl
+                and (a.get("quota_cooldown_until") or 0) <= now
                 and (a.get("video_cooldown_until") or 0) <= now
                 for a in self.accounts
             )
 
-    def record_video_success(self, aid: str) -> int:
+    def record_video_success(self, aid: str, seconds: int | None = None) -> int:
+        """记一条成功出片。seconds 是这个成片的真实时长（秒）。
+
+        视频额度按秒扣，不按条扣：一条 30 秒顶三条 10 秒。
+        拿不到时长时按 VIDEO_ASSUMED_CLIP_SEC 估，宁可高估。
+        """
         with _LOCK:
             now = int(time.time())
+            try:
+                clip_sec = max(1, int(seconds)) if seconds else self.VIDEO_ASSUMED_CLIP_SEC
+            except (TypeError, ValueError):
+                clip_sec = self.VIDEO_ASSUMED_CLIP_SEC
             for a in self.accounts:
                 if a["id"] == aid:
+                    # 先读旧的 clips，再追加时间戳：顺序反了会让兜底逻辑把本条算两遍。
+                    clips = self._prune_video_clips(a, now)
                     vts = self._prune_video_ts(a, now)
                     vts.append(now)
                     a["video_timestamps"] = vts
+                    clips.append({"ts": now, "sec": clip_sec})
+                    a["video_clips"] = clips
                     a["video_cooldown_until"] = 0
                     a["video_cooldown_reason"] = ""
                     a["video_quota_streak"] = 0
@@ -374,12 +583,22 @@ class Store:
                 elif is_weekly:
                     streak = int(a.get("video_quota_streak") or 0) + 1
                     a["video_quota_streak"] = streak
-                    reset_ts = self._weekly_reset_ts(a)
-                    if reset_ts and reset_ts > now:
+                    # 视频限额是「滚动 7 天 N 秒」：自己的记账已经满了，
+                    # 就按最旧的片子滚出窗口的时间精确唤醒，不必死等满 7 天。
+                    # 记账没满却仍被上游拒绝，说明这个号在别处也跑过视频、
+                    # 我们的记录不全，这时只能用 weekly_reset 或 7 天兜底。
+                    used = self.video_seconds_used(a, now)
+                    if used >= self.VIDEO_FREE_BUDGET_SEC:
+                        wake = self.video_budget_wake_ts(a, self.VIDEO_ASSUMED_CLIP_SEC, now)
                         until = max(now + self.VIDEO_QUOTA_MIN_COOLDOWN,
-                                    min(reset_ts, now + self.VIDEO_WEEKLY_COOLDOWN_SEC))
+                                    min(wake, now + self.VIDEO_WEEKLY_COOLDOWN_SEC))
                     else:
-                        until = now + self.VIDEO_WEEKLY_COOLDOWN_SEC
+                        reset_ts = self._weekly_reset_ts(a)
+                        if reset_ts and reset_ts > now:
+                            until = max(now + self.VIDEO_QUOTA_MIN_COOLDOWN,
+                                        min(reset_ts, now + self.VIDEO_WEEKLY_COOLDOWN_SEC))
+                        else:
+                            until = now + self.VIDEO_WEEKLY_COOLDOWN_SEC
                 elif mode == "quota":
                     streak = int(a.get("video_quota_streak") or 0) + 1
                     a["video_quota_streak"] = streak
@@ -393,9 +612,15 @@ class Store:
                 else:
                     t_streak = int(a.get("video_timeout_streak") or 0) + 1
                     a["video_timeout_streak"] = t_streak
-                    if len(vts) >= self.VIDEO_TIMEOUT_HIGH_USAGE or t_streak >= 2:
-                        if rolling_wake > now:
-                            until = max(now + 3600, min(rolling_wake, now + self.VIDEO_QUOTA_MAX_COOLDOWN))
+                    # 超时到底是「网络卡」还是「额度满了」，看 7 天秒数的占用率最准：
+                    # 快满的时候再超时，基本就是额度满了，别当网络问题反复重试。
+                    used_ratio = self.video_seconds_used(a, now) / max(1, self.VIDEO_FREE_BUDGET_SEC)
+                    if (len(vts) >= self.VIDEO_TIMEOUT_HIGH_USAGE
+                            or used_ratio >= self.VIDEO_TIMEOUT_HIGH_RATIO
+                            or t_streak >= 2):
+                        wake = self.video_budget_wake_ts(a, self.VIDEO_ASSUMED_CLIP_SEC, now)
+                        if wake > now:
+                            until = max(now + 3600, min(wake, now + self.VIDEO_QUOTA_MAX_COOLDOWN))
                         else:
                             until = now + (3600 if t_streak == 1 else 7200)
                     else:
@@ -560,7 +785,8 @@ class Store:
                      force_rotate: bool = False, exclude_id: str | None = None,
                      exclude_ids: set[str] | list[str] | None = None,
                      avoid_proxies: set[str] | list[str] | None = None,
-                     record_use: bool = True, kind: str | None = None) -> dict | None:
+                     record_use: bool = True, kind: str | None = None,
+                     clip_seconds: int | None = None) -> dict | None:
         """选择可用账号：视频任务自动跳过处于 24h 额度冷却的账号，并优先按 24h 已出片数最少均摊负载。
         exclude_ids: 需要排除的账号 ID 集合（例如正在被其他并发线程占用或本次已尝试失败的账号）。"""
         with _LOCK:
@@ -580,12 +806,33 @@ class Store:
                 elif len(live) > 1:
                     live = [a for a in live if a["id"] != exclude_id] or live
 
+            # 周 tokens 用尽的号，任何任务派过去都是白撞：直接摘掉。
+            # 摘完一个不剩就返回 None——上层据此给出"何时恢复"的明确提示。
+            # 绝不能保留原样再挑一个：那正是"反复派活、反复硬失败"的来源。
+            not_quota_blocked = [a for a in live if (a.get("quota_cooldown_until") or 0) <= now]
+            if not not_quota_blocked:
+                return None
+            live = not_quota_blocked
+
             is_video = (kind == "video")
             if is_video:
                 ready = [a for a in live if a.get("ok") is not False and (a.get("video_cooldown_until") or 0) <= now]
-                if not ready:
+                # 按秒预算预筛：这个请求要 30 秒，就派给还装得下 30 秒的号，
+                # 别派给只剩十几秒、注定被上游拒的号。
+                need = max(1, int(clip_seconds or self.VIDEO_ASSUMED_CLIP_SEC))
+                fits = [a for a in ready
+                        if self.VIDEO_FREE_BUDGET_SEC - self.video_seconds_used(a, now) >= need]
+                if fits:
+                    candidates = fits
+                elif ready:
+                    # 都不够这一次的量：挑剩得最多的那个，让上游明确拒绝后正常冷却，
+                    # 而不是整个池子直接判死。
+                    candidates = sorted(
+                        ready,
+                        key=lambda a: -(self.VIDEO_FREE_BUDGET_SEC
+                                        - self.video_seconds_used(a, now)))[:1]
+                else:
                     return None
-                candidates = ready
             else:
                 if preferred_id and not rotate and not force_rotate:
                     for a in live:
@@ -605,7 +852,8 @@ class Store:
                 candidates.sort(key=lambda a: (
                     1 if (avoid_p and self._account_proxy_key(a) in avoid_p) else 0,
                     a.get("last_used") or 0.0,
-                    len(self._prune_video_ts(a, now)),
+                    # 轮转优先（避免只打一个号），同轮转顺位下再按 7 天秒数余量均摊。
+                    self.video_seconds_used(a, now),
                     a.get("use_count") or 0,
                 ))
             else:
@@ -696,8 +944,11 @@ class Store:
             enabled = sum(1 for a in self.accounts if a.get("enabled", True))
             bad = sum(1 for a in self.accounts
                       if a.get("enabled", True) and a.get("ok") is False)
+            # ok 为 None 表示"还没检测过"，不是异常：
+            # 新导入的账号在第一次生成前不会有 ok 标记，算成异常会误导人。
+            # 只有明确 ok=False（会话已失效）才算异常。
             healthy = sum(1 for a in self.accounts
-                          if a.get("enabled", True) and a.get("ok") is True)
+                          if a.get("enabled", True) and a.get("ok") is not False)
             expiring = sum(1 for a in self.accounts
                            if a.get("enabled", True)
                            and a.get("expires_at")

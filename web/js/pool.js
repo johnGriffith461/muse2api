@@ -7,11 +7,19 @@ function fmtCooldownLeft(sec){
   return h > 0 ? `${h}h${m}m` : `${m}m`;
 }
 function videoUsageLine(a){
-  if (a.video_24h_count == null) return '';
-  const cnt = Number(a.video_24h_count || 0);
-  const cls = cnt >= 30 ? 'color:var(--bad)' : cnt >= 20 ? 'color:var(--warn)' : 'color:var(--muted)';
-  const nextStr = a.video_next_slot_at ? `\n最早一条将于 ${fmtTime(a.video_next_slot_at)} 滚出24h窗口` : '';
-  return `<div class="mono" style="font-size:11px;margin-top:2px;${cls}" title="近24小时滚动视频完成数${nextStr}">24h视频: ${cnt}条</div>`;
+  if (a.video_sec_used == null) return '';
+  const used = Number(a.video_sec_used || 0);
+  const budget = Number(a.video_sec_budget || 120);
+  const cnt = Number(a.video_clip_count_7d || 0);
+  const ratio = budget > 0 ? used / budget : 0;
+  // 免费号的视频限额是「滚动 7 天约 N 秒」，按秒算不按条算：
+  // 一条 30 秒顶三条 10 秒，所以只看条数会误判。
+  const cls = ratio >= 1 ? 'color:var(--bad)'
+            : ratio >= 0.75 ? 'color:var(--warn)' : 'color:var(--muted)';
+  const nextStr = a.video_next_slot_at ? `\n最早的在 ${fmtTime(a.video_next_slot_at)} 后滚出 7 天窗口` : '';
+  const tip = `近7天已用 ${used}/${budget} 秒（${cnt} 条）。\n` +
+    '视频额度按秒扣，不按条扣：一条 30 秒等于三条 10 秒。' + nextStr;
+  return `<div class="mono" style="font-size:11px;margin-top:2px;${cls}" title="${esc(tip)}">7天视频: ${used}/${budget}秒</div>`;
 }
 function quotaBadge(a){
   const q = a.quota;
@@ -53,28 +61,29 @@ async function queryQuota(aid, btn){
 
 /* ================= 有效期显示 ================= */
 function expiryBadge(a){
-  const ts = a && a.expires_at;
-  if (!ts) return '<span class="badge mute" title="未记录有效期">未知</span>';
   const nowSec = Math.floor(Date.now() / 1000);
-  const est = a.expires_estimated
-    ? '（按 hatch_vml 约 2 天寿命推算，未取到精确 expires）'
-    : '（VM 租约 / 登录会话实测最早到期时间）';
-  let tip = `当前租约到期：${fmtTime(ts)}${est}`;
-  if (a.sess_expires_at) tip += `\n登录会话 (hatch_sess)：${fmtTime(a.sess_expires_at)}`;
-  if (a.onetap_expires_at) tip += `\n免密续签令牌 (One-Tap)：${fmtTime(a.onetap_expires_at)}`;
-  else if (a.one_tap_ready) tip += `\n免密续签令牌 (One-Tap)：已就绪`;
-  const left = ts - nowSec;
+  // 账号真实可用期 = 登录会话(hatch_sess)，约 30 天，靠 One-Tap 自动续。
+  // hatch_vml 只有约 2 天，但它只是工作区租约，程序会自动重新唤醒；
+  // 拿它当"保质期"显示会让人误以为号只能用两天。
+  const life = a && (a.sess_expires_at || a.expires_at);
+  if (!life) return '<span class="badge mute" title="未记录有效期">未知</span>';
+  let tip = `账号可用至：${fmtTime(life)}（登录会话 hatch_sess）`;
+  if (a.vml_expires_at) tip += `\n工作区租约 (hatch_vml)：${fmtTime(a.vml_expires_at)}（到期自动续，不影响账号）`;
+  if (a.device_expires_at) tip += `\n设备信任：${fmtTime(a.device_expires_at)}`;
+  if (a.onetap_expires_at) tip += `\n免密续签 (One-Tap)：${fmtTime(a.onetap_expires_at)}（到期前自动续）`;
+  else if (a.one_tap_ready) tip += `\n免密续签 (One-Tap)：已就绪`;
+  const left = life - nowSec;
   if (left <= 0) return `<span class="badge bad" title="${esc(tip)}">已过期</span>`;
   const days = left / 86400;
   const txt = days >= 1
     ? `剩 ${days >= 10 ? Math.round(days) : days.toFixed(1)} 天`
     : `剩 ${Math.max(1, Math.floor(left / 3600))} 小时`;
-  const cls = days < 1 ? 'bad' : (days < 1.5 && !a.one_tap_ready) ? 'warn' : 'ok';
+  const cls = days < 1 ? 'bad' : days < 3 ? 'warn' : 'ok';
   let sub = '';
-  if (a.sess_expires_at){
-    const sDays = Math.max(0, Math.round((a.sess_expires_at - nowSec) / 86400));
+  if (a.vml_expires_at){
+    const vHours = Math.max(0, Math.round((a.vml_expires_at - nowSec) / 3600));
     const ot = a.one_tap_ready ? ' · 免密✓' : '';
-    sub = `<div class="mono" style="font-size:10px;color:var(--muted);margin-top:2px">会话 ${sDays}d${ot}</div>`;
+    sub = `<div class="mono" style="font-size:10px;color:var(--muted);margin-top:2px">租约 ${vHours}h${ot}</div>`;
   }
   return `<span class="badge ${cls}" title="${esc(tip)}">${txt}</span>${sub}`;
 }
@@ -108,18 +117,21 @@ async function loadPool(){
     // 快过期 / 已过期提醒。hatch_vml 只有约 2 天寿命，且不会因为使用而延长，
     // 所以这里是刚需提醒，不是锦上添花。
     const now = Math.floor(Date.now() / 1000);
-    const soon = accounts.filter(a => a.enabled && a.expires_at &&
-                                      a.expires_at - now < 12 * 3600);
+    // 用登录会话(sess)判断，不用 hatch_vml：租约 2 天到期是正常的，
+    // 拿它告警会天天误报。只有登录会话真的要没了才需要重新登录。
+    const lifeOf = (a) => a.sess_expires_at || a.expires_at;
+    const soon = accounts.filter(a => a.enabled && lifeOf(a) &&
+                                      lifeOf(a) - now < 3 * 86400);
     const bar = $('expWarn');
     if (soon.length){
-      const dead = soon.filter(a => a.expires_at <= now).length;
+      const dead = soon.filter(a => lifeOf(a) <= now).length;
       const names = soon.slice(0, 4).map(a => esc(a.label)).join('、') +
                     (soon.length > 4 ? ` 等 ${soon.length} 个` : '');
       $('expWarnText').innerHTML = dead
         ? `⚠️ <b>${dead} 个账号已过期</b>，${soon.length - dead ? `另有 ${soon.length - dead} 个即将过期（${names}）` : names}。` +
           `过期的账号无法生成，请重新登录一次（约 30 秒）。`
-        : `⏳ <b>${names}</b> 的有效期不足 12 小时。muse.ai 的会话约 2 天到期且不会因使用而延长，` +
-          `建议现在重新登录一次，避免生成时突然失败。`;
+        : `⏳ <b>${names}</b> 的登录会话将在 3 天内到期。正常情况会自动免密续签，` +
+          `若到期后仍未续上，需要重新登录一次。`;
       bar.style.display = '';
     }else{
       bar.style.display = 'none';
@@ -135,14 +147,19 @@ async function loadPool(){
                   : ok === true  ? '<span class="badge ok">● 可用</span>'
                   : ok === false ? '<span class="badge bad">● 异常</span>'
                   : '<span class="badge warn">○ 未检测</span>';
+      // 两套独立的墙：周 tokens 用尽会冻结全部能力，视频秒数只挡视频。
+      // 分开显示，否则用户看到一个"冷却"根本不知道还能不能出图。
+      const qcool = (a.enabled && a.quota_cooldown_left > 0)
+                  ? ` <span class="badge bad" title="周 tokens 额度用尽，全部任务暂停至 ${fmtTime(a.quota_cooldown_until)}\n到点自动恢复，也可手动解除\n原因：${esc(a.quota_cooldown_reason || '')}">⏳ 周额度满 ${fmtCooldownLeft(a.quota_cooldown_left)}</span>`
+                  : '';
       const cool = (a.enabled && a.video_cooldown_left > 0)
-                  ? ` <span class="badge warn" title="视频自动冷却至 ${fmtTime(a.video_cooldown_until)}（期间自动跳过该号发视频，图片/对话不受影响）\n原因：${esc(a.video_cooldown_reason || '')}">⏳ 冷却 ${fmtCooldownLeft(a.video_cooldown_left)}</span>`
+                  ? ` <span class="badge warn" title="视频自动冷却至 ${fmtTime(a.video_cooldown_until)}（期间自动跳过该号发视频，图片/对话不受影响）\n原因：${esc(a.video_cooldown_reason || '')}">⏳ 视频冷却 ${fmtCooldownLeft(a.video_cooldown_left)}</span>`
                   : '';
       const miss = a.essential_ok ? '' : ' <span class="badge bad" title="缺少核心 cookie，无法生成">缺核心</span>';
       return `<tr>
         <td><b>${esc(a.label)}</b><div class="mono ellip proxy-summary" title="${esc(a.proxy?.server || '默认网络')}">${esc(a.proxy?.server || '默认网络')}</div>${proxyStatus(a)}</td>
         <td class="mono">${esc(a.id)}</td>
-        <td>${badge}${cool}${miss}</td>
+        <td>${badge}${qcool}${cool}${miss}</td>
         <td>${expiryBadge(a)}</td>
         <td>${quotaBadge(a)}</td>
         <td><label class="switch" title="${a.enabled ? '点击禁用' : '点击启用'}"><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="toggleAcc('${a.id}', this.checked)"><span class="slider"></span></label></td>
@@ -158,8 +175,8 @@ async function loadPool(){
             <div class="more-menu" role="menu">
               <button type="button" role="menuitem" onclick="closeRowMenus();openProxy('${a.id}')">代理</button>
               <button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}','${esc(a.label)}')">改名</button>
-              <button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>${a.video_cooldown_left > 0 ? `
-              <button type="button" role="menuitem" onclick="closeRowMenus();clearCooldown('${a.id}')">解除视频冷却</button>` : ''}
+              <button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>${(a.video_cooldown_left > 0 || a.quota_cooldown_left > 0) ? `
+              <button type="button" role="menuitem" onclick="closeRowMenus();clearCooldown('${a.id}')">解除全部冷却</button>` : ''}
               <div class="menu-sep"></div>
               <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}','${esc(a.label)}')">删除</button>
             </div>
@@ -177,7 +194,7 @@ async function loadPool(){
 async function clearCooldown(aid){
   try{
     await api(`/admin/accounts/${aid}/clear-cooldown`, {method:'POST'});
-    toast('已解除该账号的视频冷却', 'ok');
+    toast('已解除该账号的全部冷却', 'ok');
     loadPool();
   }catch(e){
     toast('解除冷却失败：' + e.message, 'bad');

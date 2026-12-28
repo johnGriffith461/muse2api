@@ -68,7 +68,10 @@ with tempfile.TemporaryDirectory() as home:
         a["ok"] = True
         if a["id"] == a1["id"]:
             # 35 videos; oldest was 22.5h ago -> rolls off in ~1.5h.
-            a["video_timestamps"] = [now - int(22.5 * 3600) + i * 60 for i in range(35)]
+            # 6 条 22.5 小时前的片子：按"120 秒 / 7 天"的预算算，占用 60 秒、
+            # 还装得下新的一条，同时最早那条 1.5 小时后滚出窗口。
+            a["video_timestamps"] = [now - int(22.5 * 3600) + i * 60 for i in range(6)]
+            a["video_clips"] = [{"ts": ts, "sec": 10} for ts in a["video_timestamps"]]
             a["last_used"] = now - 600
         elif a["id"] == a2["id"]:
             a["video_timestamps"] = [now - 7200, now - 3600, now - 1800]
@@ -253,4 +256,99 @@ with tempfile.TemporaryDirectory() as home:
     until_snap = app.store.mark_video_cooldown(a1["id"], msg_102, mode="quota")
     assert abs(until_snap - int(future_dt.timestamp())) <= 5, (until_snap, int(future_dt.timestamp()))
     print("PASS: Issue #102 video_daily_budget_exhausted weekly detection and PR #101 weekly_reset timestamp")
+
+    # 11. 周 tokens 额度是独立的一堵墙：冻结全部能力，且按秒记账不受它影响。
+    #     之前只有视频有账号级冷却，图片/文本撞墙后会反复派活反复硬失败。
+    q1 = app.store.add_account({"hatch_sess": "q1", "hatch_vml": "q1",
+                                "hatch_native_auth_device": "q1"}, "q1")
+    q2 = app.store.add_account({"hatch_sess": "q2", "hatch_vml": "q2",
+                                "hatch_native_auth_device": "q2"}, "q2")
+    for a in app.store.accounts:
+        a["ok"] = True
+        a["quota_cooldown_until"] = 0
+        a["video_cooldown_until"] = 0
+    now_q = int(time.time())
+
+    # 分类必须区分"周 tokens 用尽"和"视频限额用尽"：后者只挡视频。
+    assert app.store.is_weekly_token_reason("Your weekly token limit has been reached.")
+    assert app.store.is_weekly_token_reason("本周额度已用完")
+    assert app.store.is_weekly_token_reason("insufficient_quota")
+    assert not app.store.is_weekly_token_reason(
+        "Video limit for the last 7 days has been reached")
+    assert not app.store.is_weekly_token_reason("视频额度已达到过去 7 天的上限")
+    assert not app.store.is_weekly_token_reason("your rolling 24h video quota is exhausted")
+    assert not app.store.is_weekly_token_reason("")
+
+    # 能读到 weekly_reset 就精确停在重置时刻。
+    reset_dt = (_dt.datetime.now() + _dt.timedelta(days=3)).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    app.store.update_account(q1["id"], quota={"weekly_reset": reset_dt.strftime("%b %d, %Y")})
+    until_q = app.store.mark_quota_cooldown(q1["id"], "Your weekly token limit has been reached")
+    assert abs(until_q - int(reset_dt.timestamp())) <= 400, (until_q, int(reset_dt.timestamp()))
+    q1_obj = app.store.get_account(q1["id"])
+    assert app.store.is_quota_cooling(q1_obj)
+    assert q1_obj.get("ok") is not False, "周额度用尽不代表号坏了，不能被标成异常"
+
+    # 冷却中的号对任何任务类型都不能被选中，剩下那个健康号仍可用。
+    for kind_q in ("chat", "image", "video"):
+        picked = app.store.pick_account(kind=kind_q, record_use=False)
+        assert picked and picked["id"] == q2["id"], (kind_q, picked and picked["label"])
+    print("PASS: weekly token cooldown freezes every task type and leaves healthy account usable")
+
+    # 全部账号都撞周墙时，早醒时间要能算出来供上层给明确提示。
+    app.store.mark_quota_cooldown(q2["id"], "额度已耗尽")
+    # 池子里还有别的健康号，先把范围收窄到 q1/q2，才能验"全池用尽"这条路径。
+    parked = [a for a in app.store.accounts if a["id"] not in (q1["id"], q2["id"])]
+    for a in parked:
+        a["enabled"] = False
+    try:
+        earliest_q = app.store.earliest_quota_cooldown()
+        assert earliest_q and earliest_q > now_q, earliest_q
+        assert not app.store.has_non_cooling_video_account(), \
+            "周额度用尽的号不能再被当成可用视频账号"
+        assert app.store.pick_account(kind="image", record_use=False) is None, \
+            "全池周额度用尽时不应再派出任何账号"
+    finally:
+        for a in parked:
+            a["enabled"] = True
+    app.store.clear_quota_cooldown(q1["id"])
+    app.store.clear_quota_cooldown(q2["id"])
+    assert app.store.earliest_quota_cooldown() == 0
+
+    # 12. 视频按秒记账：30 秒视频吃三次 10 秒的额度，且调度按余量预筛。
+    sec_acc = app.store.add_account({"hatch_sess": "sec1", "hatch_vml": "sec1",
+                                     "hatch_native_auth_device": "sec1"}, "sec1")
+    app.store.update_account(sec_acc["id"], ok=True)
+    assert app.store.video_seconds_used(app.store.get_account(sec_acc["id"])) == 0
+    app.store.record_video_success(sec_acc["id"], 30)
+    assert app.store.video_seconds_used(app.store.get_account(sec_acc["id"])) == 30
+    app.store.record_video_success(sec_acc["id"], 30)
+    app.store.record_video_success(sec_acc["id"], 30)
+    sec_obj = app.store.get_account(sec_acc["id"])
+    assert app.store.video_seconds_used(sec_obj) == 3 * 30
+    # 3 × 30 = 90 秒，再要一条 30 秒正好填满 120：边界应视为"现在就能跑"。
+    assert app.store.video_budget_wake_ts(sec_obj, 30) == 0 or \
+        app.store.video_budget_wake_ts(sec_obj, 30) <= int(time.time())
+    # 满了之后任何一条都得等滚出窗口，不能再当成"还有余量"的号。
+    app.store.record_video_success(sec_acc["id"], 30)
+    sec_obj = app.store.get_account(sec_acc["id"])
+    assert app.store.video_seconds_used(sec_obj) == app.store.VIDEO_FREE_BUDGET_SEC
+    assert app.store.video_budget_wake_ts(sec_obj, 4) > int(time.time())
+    # 老号只有 video_timestamps（没有时长）时要按保守估时补记，不能当 0。
+    legacy = app.store.add_account({"hatch_sess": "legacy1", "hatch_vml": "legacy1",
+                                    "hatch_native_auth_device": "legacy1"}, "legacy1")
+    legacy["video_timestamps"] = [now_q - 60]
+    assert app.store.video_seconds_used(legacy) == app.store.VIDEO_ASSUMED_CLIP_SEC
+    print("PASS: video budget is accounted per-second, with conservative legacy fallback")
+
+    # 13. 同一 hatch_sess 重复导入不能变成两个号抢同一份会话。
+    dup_ck = {"hatch_sess": "dup-sess", "hatch_vml": "dup", "hatch_native_auth_device": "dup"}
+    d1 = app.store.add_account(dict(dup_ck), "dup-first")
+    total_before = len(app.store.accounts)
+    d2 = app.store.add_account(dict(dup_ck), "dup-second")
+    assert d1["id"] == d2["id"], "same session must reuse the existing account"
+    assert len(app.store.accounts) == total_before, "no duplicate row for the same session"
+    assert app.store.get_account(d1["id"])["label"] == "dup-second"
+    print("PASS: re-importing the same session updates in place instead of duplicating")
+
 print("ALL VIDEO ROLLING COOLDOWN TESTS PASSED!")

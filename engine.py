@@ -3087,10 +3087,19 @@ class MuseEngine:
                     kind = "video" if ext in (".mp4", ".webm", ".mov") else "image"
                     if expect == "video" and kind != "video":
                         raise MuseGenerationError(f"期望生成视频，但提取成品类型为图片 ({ext})，拒绝以图片冒充视频交付")
+                    # 真实时长用于按秒扣视频额度：拿不到就留空，由上层按请求时长兜底。
+                    dur_sec = None
+                    if kind == "video":
+                        try:
+                            dur_sec = (_webm_duration(data) if ext == ".webm"
+                                       else _mp4_duration(data))
+                            dur_sec = int(round(dur_sec)) if dur_sec else None
+                        except Exception:  # noqa: BLE001
+                            dur_sec = None
                     return {"path": dst, "filename": name, "size": len(data), "ext": ext, "mime": mime,
                             "kind": kind,
                             "via": "blob", "attachment": att.get("tid"),
-                            "w": out_w, "h": out_h}
+                            "w": out_w, "h": out_h, "duration_sec": dur_sec}
 
                 path = self._download_fallback(selected_src)
                 if not path:
@@ -3110,10 +3119,20 @@ class MuseEngine:
                 kind = "video" if ext in (".mp4", ".webm", ".mov") else "image"
                 if expect == "video" and kind != "video":
                     raise MuseGenerationError(f"期望生成视频，但下载成品类型为图片 ({ext})，拒绝以图片冒充视频交付")
+                dur_sec = None
+                if kind == "video":
+                    try:
+                        with open(dst, "rb") as f:
+                            head = f.read(2 * 1024 * 1024)
+                        dur_sec = (_webm_duration(head) if ext == ".webm"
+                                   else _mp4_duration(head))
+                        dur_sec = int(round(dur_sec)) if dur_sec else None
+                    except Exception:  # noqa: BLE001
+                        dur_sec = None
                 return {"path": dst, "filename": name, "size": os.path.getsize(dst), "ext": ext, "mime": "",
                         "kind": kind,
                         "via": "download", "attachment": att.get("tid"),
-                        "w": att.get("w"), "h": att.get("h")}
+                        "w": att.get("w"), "h": att.get("h"), "duration_sec": dur_sec}
             finally:
                 # 视频结果是从查看器里取的：无论成功失败都关掉查看器，
                 # 免得残留对话框里的旧视频被下一个任务当成结果。

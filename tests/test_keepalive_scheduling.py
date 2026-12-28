@@ -38,10 +38,17 @@ def test_keepalive_only_runs_when_due():
     class FakeStore:
         def list_accounts(self):
             return [
+                # 会话充足 + 额度快照新鲜：唯一该被跳过的号。
                 {"id": "fresh", "label": "fresh", "enabled": True,
-                 "expires_at": now + 72 * 3600, "last_keepalive": now - 900, "ok": True},
+                 "expires_at": now + 72 * 3600, "last_keepalive": now - 900, "ok": True,
+                 "quota": {"checked_at": now - 600, "weekly_used_pct": 5}},
+                # 会话临期：该跑。
                 {"id": "due", "label": "due", "enabled": True,
-                 "expires_at": now + 24 * 3600, "last_keepalive": now - 7 * 3600, "ok": True},
+                 "expires_at": now + 24 * 3600, "last_keepalive": now - 7 * 3600, "ok": True,
+                 "quota": {"checked_at": now - 600, "weekly_used_pct": 5}},
+                # 从没读到过额度：也要跑一次，否则面板永远是"未查"。
+                {"id": "never", "label": "never", "enabled": True,
+                 "expires_at": now + 72 * 3600, "last_keepalive": now - 900, "ok": True},
             ]
     app.store = FakeStore()
     app.CFG = SimpleNamespace(keepalive_disabled_accounts=False)
@@ -54,8 +61,8 @@ def test_keepalive_only_runs_when_due():
              patch.object(app.asyncio, "sleep", return_value=None), \
              patch.object(app.time, "time", return_value=now):
             result = asyncio.run(app.run_keepalive_all())
-        assert called == ["due"]
-        assert result["refreshed_count"] == 1
+        assert called == ["due", "never"], called
+        assert result["refreshed_count"] == 2
         assert result["skipped_count"] == 1
     finally:
         app.store, app.CFG = original_store, original_cfg

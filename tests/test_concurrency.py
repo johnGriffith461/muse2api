@@ -52,6 +52,13 @@ def test_account_pool_manager():
     dummy_store = SimpleNamespace(
         accounts=dummy_accounts,
         get_account=lambda aid: next((a for a in dummy_accounts if a["id"] == aid), None),
+        is_quota_cooling=lambda acc: False,
+        is_video_cooling=lambda acc: False,
+        is_weekly_token_reason=lambda reason: False,
+        has_non_cooling_video_account=lambda exclude_ids=None: True,
+        earliest_video_cooldown=lambda exclude_ids=None: 0,
+        earliest_quota_cooldown=lambda exclude_ids=None: 0,
+        format_cooldown_wake=staticmethod(lambda until, now=None: "00:00"),
         pick_account=lambda preferred_id=None, rotate=True, force_rotate=False, exclude_ids=None, record_use=True: next(
             (a for a in dummy_accounts if a["id"] not in (exclude_ids or set())), None
         )
