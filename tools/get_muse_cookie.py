@@ -151,11 +151,13 @@ class WS:
             # 其它（pong / 二进制 / 分片）直接忽略
 
     def call(self, method: str, params: dict | None = None,
-             timeout: float = 20.0) -> dict:
+             timeout: float = 20.0, session_id: str | None = None) -> dict:
         self._id += 1
         mid = self._id
-        self.send_text(json.dumps({"id": mid, "method": method,
-                                   "params": params or {}}))
+        msg = {"id": mid, "method": method, "params": params or {}}
+        if session_id:
+            msg["sessionId"] = session_id
+        self.send_text(json.dumps(msg))
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
