@@ -69,3 +69,24 @@ ctx.notifyResult({tracking:false,kind:'video'},{id:'history',status:'completed'}
 assert.equal(notifications.length,1);
 assert.equal(notifications[0].options.tag,'done');
 console.log('PASS one notification per tracked result, no history replay');
+
+// Submitting another shot must preserve the previous watch, including on reload.
+ctx.unlockCreation('video');
+const first = {id:'first',kind:'video',status:'processing',prompt:'first shot'};
+const second = {...first,id:'second',prompt:'next shot'};
+replies.push(first,first,second,second);
+elements.vidPrompt.value = first.prompt;
+ctx.mergeTask = ()=>{};
+ctx.taskRow = ()=>'';
+ctx.loadTasks = ()=>{};
+await ctx.submitCreation('video');
+assert.equal(elements.vidBtn.disabled,false);
+elements.vidPrompt.value = second.prompt;
+await ctx.submitCreation('video');
+assert.deepEqual(JSON.parse(storage.get('studio.pending')).map(t=>t.id).sort(),['first','second']);
+ctx.confirm = ()=>false;
+const countBefore = requests.length;
+elements.vidPrompt.value = first.prompt;
+await ctx.submitCreation('video');
+assert.equal(requests.length,countBefore);
+console.log('PASS independent submissions, persistence and duplicate protection');

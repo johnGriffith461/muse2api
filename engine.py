@@ -12,6 +12,7 @@ import base64
 import binascii
 import copy
 import hashlib
+import mmap
 import http.client
 import ipaddress
 import mimetypes
@@ -34,7 +35,7 @@ import time
 import uuid
 import unicodedata
 
-from cdp import CDP, http_json
+from cdp import CDP, CDPError, http_json
 from proxy import HTTPProxyRelay, request_proxy_context
 
 log = logging.getLogger("muse2api")
@@ -2027,6 +2028,7 @@ class MuseEngine:
         """点开视频封面，在查看器里等真正可播放的 <video>；取不到就关掉查看器返回 None。"""
         if not self.page:
             return None
+        observe('viewer')
         # 上一个任务若残留了查看器，它里面的旧视频不算本次结果
         try:
             stale_raw = self.page.js(self._DIALOG_VIDEO_SRCS_JS)
@@ -2522,6 +2524,61 @@ class MuseEngine:
             out += chunk
         return out
 
+    # Return just the metadata over CDP. Chromium writes the selected blob
+    # directly into the existing per-context download directory.
+    _SAVE_VIDEO_JS = r"""
+    (async function(src, name, timeout){
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeout);
+      const start = performance.now();
+      try {
+        const response = await fetch(src, {signal:controller.signal});
+        if (!response.ok) return null;
+        const blob = await response.blob();
+        if (!blob.size) return null;
+        const type = blob.type.split(';')[0];
+        const ext = {'video/mp4':'.mp4', 'video/webm':'.webm', 'video/quicktime':'.mov'}[type];
+        if (!ext) return null;
+        const link = document.createElement('a');
+        const url = URL.createObjectURL(blob);
+        try {
+          link.href = url;
+          link.download = name + ext;
+          link.click();
+          return {size:blob.size, ext, read_ms:performance.now() - start};
+        } finally {
+          setTimeout(() => URL.revokeObjectURL(url), 15000);
+        }
+      } catch { return null; }
+      finally { clearTimeout(timer); }
+    })(%s, %s, %d)
+    """
+
+    def _save_selected_video(self, src, deadline, stop_event):
+        directory = getattr(self._ensure_local(), 'download_dir', None)
+        remaining = min(180, deadline - time.monotonic())
+        if not directory or not src or remaining < 1:
+            return None
+        name = 'muse-save-' + uuid.uuid4().hex
+        try:
+            info = self.page.js(self._SAVE_VIDEO_JS % (json.dumps(src), json.dumps(name), remaining * 1000),
+                                await_promise=True, timeout=remaining + 2)
+            if not isinstance(info, dict) or info.get('ext') not in ('.mp4', '.webm', '.mov'):
+                return None
+            path = os.path.join(directory, name + info['ext'])
+            until = min(deadline, time.monotonic() + 5)
+            while time.monotonic() < until:
+                if stop_event is not None and stop_event.is_set():
+                    raise MuseGenerationError('任务已取消')
+                if os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) == info['size'] > 0:
+                    observe('native_file', round(info['read_ms'] / 1000, 3))
+                    return path
+                time.sleep(0.05)
+        except (OSError, CDPError, KeyError, TypeError, ValueError):
+            pass
+        observe('native_fallback')
+        return None
+
     def extract_bytes(self, src: str, expect: str = "image", retries: int = 4):
         last = "未知"
         for _ in range(retries):
@@ -2680,7 +2737,7 @@ class MuseEngine:
         while time.time() < deadline:
             time.sleep(1.5)
             new = [f for f in (set(os.listdir(directory)) - before)
-                   if not f.endswith(".crdownload")]
+                   if not f.endswith(".crdownload") and not f.startswith('muse-save-')]
             if new:
                 p = os.path.join(directory, max(
                     new, key=lambda f: os.path.getmtime(os.path.join(directory, f))))
@@ -3091,9 +3148,14 @@ class MuseEngine:
                         data = mime = url = None
                         log.warning("原图读取失败，改用缩略图")
                     self._close_viewer()
+                path = None
+                if expect == 'video':
+                    path = self._save_selected_video(selected_src, deadline, stop_event)
                 try:
-                    if not data:
+                    if not data and not path:
                         data, mime, url = self.extract_bytes(selected_src, expect=expect)
+                        if data and expect == 'video':
+                            observe('buffered_file')
                 except Exception:  # noqa: BLE001
                     observe('read_failed')
                     self._debug_dump("extract-fail")
@@ -3128,8 +3190,9 @@ class MuseEngine:
                             "via": "blob", "attachment": att.get("tid"),
                             "w": out_w, "h": out_h, "duration_sec": dur_sec}
 
-                observe('download')
-                if expect == 'video':
+                if not path:
+                    observe('download')
+                if not path and expect == 'video':
                     # Trigger download only once. Re-read the original task's card
                     # if the file is still being published or its source changes.
                     remaining = max(0, deadline - time.monotonic())
@@ -3156,12 +3219,15 @@ class MuseEngine:
                         elif stop_event.wait(delay):
                             raise MuseGenerationError('任务已取消')
                         continue
-                else:
+                elif not path:
                     path = self._download_fallback(selected_src)
                     if not path:
                         raise MuseGenerationError("已生成但未能取回文件")
                 with open(path, "rb") as f:
-                    digest = hashlib.sha256(f.read()).hexdigest()
+                    checksum = hashlib.sha256()
+                    for block in iter(lambda: f.read(1024 * 1024), b''):
+                        checksum.update(block)
+                    digest = checksum.hexdigest()
                 if digest in upload_hashes:
                     os.remove(path)
                     log.warning("下载到的文件是本次上传的参考素材，忽略并继续等待")
@@ -3179,10 +3245,8 @@ class MuseEngine:
                 dur_sec = None
                 if kind == "video":
                     try:
-                        with open(dst, "rb") as f:
-                            head = f.read(2 * 1024 * 1024)
-                        dur_sec = (_webm_duration(head) if ext == ".webm"
-                                   else _mp4_duration(head))
+                        with open(dst, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as video:
+                            dur_sec = _webm_duration(video) if ext == ".webm" else _mp4_duration(video)
                         dur_sec = int(round(dur_sec)) if dur_sec else None
                     except Exception:  # noqa: BLE001
                         dur_sec = None
@@ -3213,6 +3277,8 @@ class MuseEngine:
             if video:
                 observe('receipt', (os.path.basename(dst), os.path.getsize(staging), digest))
             os.replace(staging, dst)
+            if video:
+                observe('published')
         finally:
             if os.path.exists(staging):
                 os.remove(staging)

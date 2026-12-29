@@ -3538,6 +3538,51 @@ function syncMediaSelection(){
 
 const creators = {image:'img', video:'vid'};
 const watches = new Map();
+const backgroundTasks = new Map();
+let resultRequest;
+let resultRetry;
+function pendingTasks(){
+  return [...watches.values(), ...backgroundTasks.values()].filter(state=>!state.done && !state.stopped);
+}
+function rememberPending(){
+  saveStudio('pending',pendingTasks().map(({kind,id})=>({kind,id})));
+}
+function watchResults(){
+  if (typeof window==='undefined') return;
+  const ids = pendingTasks().map(state=>state.id).slice(0,32).sort().join(',');
+  if (ids === resultRequest?.ids) return;
+  clearTimeout(resultRetry);
+  resultRequest?.controller.abort();
+  resultRequest = null;
+  if (ids) waitForResults(ids);
+}
+async function waitForResults(ids){
+  const controller = new AbortController();
+  const request = {ids,controller};
+  resultRequest = request;
+  const timer = setTimeout(()=>controller.abort(),16000);
+  let delay = 100;
+  try {
+    const result = await api('/admin/task-events?ids='+encodeURIComponent(ids),{signal:controller.signal,cache:'no-store'});
+    if (request !== resultRequest) return;
+    if (!Array.isArray(result?.ready)) throw new Error();
+    if (result.ready.length){
+      await loadTasks();
+      if (request !== resultRequest) return;
+      delay = 2000;
+    } else if (backgroundTasks.size) await loadTasks();
+  } catch {
+    if (request !== resultRequest) return;
+    delay = 8000;
+    if (backgroundTasks.size) await loadTasks();
+  } finally {
+    clearTimeout(timer);
+    if (request === resultRequest){
+      resultRequest = null;
+      resultRetry = setTimeout(watchResults, delay);
+    }
+  }
+}
 const creationPaths = {image:'/v1/images/tasks', video:'/v1/videos'};
 
 function readStudio(key){
@@ -3604,13 +3649,17 @@ function notifyResult(state,task){
   } catch {toast('此浏览器仅支持页面内提醒','warn');}
 }
 function initCreators(){
+  for (const item of readStudio('pending') || []){
+    if (creators[item.kind] && item.id) backgroundTasks.set(item.id,{...item,tracking:true});
+  }
   for (const [kind,key] of Object.entries(creators)){
     fillDraft(kind, readStudio('draft.'+kind) || {});
     $('tab-'+kind).addEventListener('input', () => updateDraft(kind));
     const last = readStudio('last.'+kind);
-    if (last?.id) watchCreation(kind, last);
+    if (last?.id) watchCreation(kind, last, backgroundTasks.has(last.id));
     else if (last?.unknown) creationUnknown(kind);
   }
+  watchResults();
 }
 function creationUnknown(kind){
   const key = creators[kind];
@@ -3659,12 +3708,13 @@ async function submitOnce(kind){
   }
   const previous = watches.get(kind)?.task;
   const uncertain = [previous,...allTasks].find(t=>t?.kind===kind && t.prompt?.trim()===data.prompt && videoResultUncertain(t));
-  const recent = allTasks.find(t=>t.kind===kind && t.prompt?.trim()===data.prompt &&
+  const recent = [...pendingTasks().map(state=>state.task).filter(Boolean),...allTasks].find(t=>t.kind===kind && t.prompt?.trim()===data.prompt &&
     (['processing','queued','running','pending'].includes(t.status) || Date.now()/1000-t.created_at<300));
   if (uncertain){
     if (!confirm('同一提示词的上次任务尚未确认成片，再次生成可能重复消耗额度。仍要提交吗？')) return;
   } else if (recent && !confirm('近期已有相同提示词的任务，仍要再次生成吗？')) return;
-  watches.delete(kind);
+  if (pendingTasks().length >= 30) return toast('当前跟踪的任务较多，请等部分任务完成后再提交','warn');
+  moveToBackground(kind);
   btn.disabled = true;
   const box = $(key+'Res');
   box.hidden = false;
@@ -3684,13 +3734,24 @@ async function submitOnce(kind){
   const last = {id:task.id, size:data.size, duration:data.duration};
   saveStudio('last.'+kind,last);
   saveStudio('params.'+task.id,last);
-  watchCreation(kind,last,true);
+  watchCreation(kind,last,true,{...task,kind,prompt:data.prompt});
 }
-function watchCreation(kind,last,tracking=false){
-  clearTimeout(watches.get(kind)?.timer);
-  const state = {kind, id:last.id, tracking, failures:0};
+function moveToBackground(kind){
+  const previous = watches.get(kind);
+  if (!previous) return;
+  clearTimeout(previous.timer);
+  if (!previous.done && !previous.stopped) backgroundTasks.set(previous.id,previous);
+  watches.delete(kind);
+}
+function watchCreation(kind,last,tracking=false,task=null){
+  moveToBackground(kind);
+  const previous = backgroundTasks.get(last.id);
+  backgroundTasks.delete(last.id);
+  const state = {kind,id:last.id,tracking:tracking || !!previous?.tracking,failures:0,task:task || previous?.task};
   watches.set(kind,state);
-  $(creators[kind]+'Btn').disabled = true;
+  $(creators[kind]+'Btn').disabled = false;
+  rememberPending();
+  watchResults();
   checkCreation(kind);
 }
 function renderCreation(state){
@@ -3702,12 +3763,13 @@ function renderCreation(state){
   if (state.stopped) notice = state.stopped + ' ' + retry;
   else if (state.failures) notice = '查询暂时中断 · '+fmtTime(state.next/1000).slice(11)+' 再查 '+retry;
   else if (!state.done) notice = '正在查询… '+retry;
+  const others = [...backgroundTasks.values()].filter(t=>t.kind===state.kind).length;
+  if (others) notice += ` <button class="ghost mini" onclick="showTasks('active')">另有 ${others} 个任务进行中</button>`;
   box.innerHTML = notice + (task ? taskRow(task) : '');
 }
 async function checkCreation(kind){
   const state = watches.get(kind);
   if (!state || state.busy || state.done) return;
-  $(creators[kind]+'Btn').disabled = true;
   clearTimeout(state.timer);
   state.busy = true;
   state.stopped = '';
@@ -3717,7 +3779,7 @@ async function checkCreation(kind){
     const task = await api(creationPaths[kind]+'/'+encodeURIComponent(state.id), {signal:AbortSignal.timeout(16000)});
     if (task?.id !== state.id || !task.status) throw new Error();
     if (watches.get(kind) !== state) return;
-    state.task = task;
+    state.task = {...state.task,...task};
     state.failures = 0;
     const done = ['succeeded','failed'].includes(_normTaskStatus(task.status));
     if (done && state.tracking) notifyResult(state,task);
@@ -3736,7 +3798,7 @@ async function checkCreation(kind){
     state.busy = false;
     if (watches.get(kind) !== state) return;
     state.next = Date.now()+delay;
-    $(creators[kind]+'Btn').disabled = !(state.done || state.stopped);
+    if (state.done || state.stopped){rememberPending();watchResults();}
     if (!state.done && !state.stopped) state.timer = setTimeout(() => checkCreation(kind), delay);
     renderCreation(state);
   }
@@ -4028,7 +4090,7 @@ function diagnosticPanel(task){
   const data = task.diagnostics;
   const failed = _normTaskStatus(task.status)==='failed';
   if (task.kind!=='video' || (!data && !failed)) return '';
-  const labels = {awaiting_file:'上游回复已生成，继续等待视频附件',retry_read:'重新读取原任务附件',checking:'进入附加等待，仅核对原任务成片',channel_busy:'上游回复通道繁忙',reported_retry:'上游称已重试，受理情况未知',waiting:'开始等待附件',activity:'观察到处理活动',reply:'检测到新回复',candidate:'发现候选附件',read_failed:'附件读取失败',reference:'排除重复的参考素材',download:'尝试下载文件',success:'成功取回',busy:'上游反馈繁忙',no_result:'等待超时，未检测到新成片',retrieval:'发现附件，取回失败',delivery:'未确认送达',timeout:'处理超时',quota:'上游反馈额度耗尽',queue:'排队超时',cancelled:'已取消',deadline:'生成时限已到',limit:'已达到尝试次数上限',short:'剩余时间不足',rejected:'请求被拒绝',unavailable:'无法开始下一次尝试',other:'其他异常'};
+  const labels = {viewer:'打开视频预览',native_file:'浏览器直存完成',buffered_file:'附件读取完成',native_fallback:'切换到兼容读取',receipt:'完成校验并记录回执',published:'文件可用',awaiting_file:'上游回复已生成，继续等待视频附件',retry_read:'重新读取原任务附件',checking:'进入附加等待，仅核对原任务成片',channel_busy:'上游回复通道繁忙',reported_retry:'上游称已重试，受理情况未知',waiting:'开始等待附件',activity:'观察到处理活动',reply:'检测到新回复',candidate:'发现候选附件',read_failed:'附件读取失败',reference:'排除重复的参考素材',download:'尝试下载文件',success:'成功取回',busy:'上游反馈繁忙',no_result:'等待超时，未检测到新成片',retrieval:'发现附件，取回失败',delivery:'未确认送达',timeout:'处理超时',quota:'上游反馈额度耗尽',queue:'排队超时',cancelled:'已取消',deadline:'生成时限已到',limit:'已达到尝试次数上限',short:'剩余时间不足',rejected:'请求被拒绝',unavailable:'无法开始下一次尝试',other:'其他异常'};
   const outcome = task.recovered ? '<p>已按任务回执核对文件并恢复成片。</p>' :
     videoResultUncertain(task) ? '<p>服务未取回成片，上游最终结果未知。请先查看媒体库，再决定是否重新生成。</p>' : '';
   const legacy = value=>{
@@ -4049,11 +4111,22 @@ function diagnosticPanel(task){
   const parallel = data.attempts.some(item=>item.lane>1);
   const lane = n=>parallel?'并行 '+Number(n)+' · ':'';
   const rows = data.attempts.map(item=>{
+    const e = item.events;
+    const stages = [];
+    function span(label,from,to){
+      if (Number.isFinite(from) && Number.isFinite(to) && to>=from) stages.push(label+' '+secondsText(to-from));
+    }
+    span('等候附件',e.waiting,e.viewer || e.candidate);
+    span('加载附件',e.viewer,e.candidate);
+    span('取回至结束',e.candidate,item.end);
+    if (Number.isFinite(item.browser_read)) stages.push('浏览器读取 '+secondsText(item.browser_read));
+    span('校验与保存',e.native_file || e.buffered_file,e.published);
     const result = item.result ? labels[item.result] : data.finished?'结束状态未知':'处理中';
     const marks = Object.entries(item.events).map(([key,ts])=>`<li>${esc(labels[key])}<time>${fmtTime(ts).slice(11)}</time></li>`).join('');
     return `<p><b>${lane(item.lane)}第 ${Number(item.number)} 次 · ${esc(result)}</b></p>
       <div>${fmtTime(item.start)} → ${item.end?fmtTime(item.end):'—'}</div>
       <div>开始时剩余 ${secondsText(item.remaining)} · 本次耗时 ${secondsText(item.elapsed)}</div>
+      ${stages.length?`<div>${stages.join(' · ')}</div>`:''}
       ${item.extra_seconds?`<div>额外核对时限 ${secondsText(item.extra_seconds)}</div>`:''}
       ${marks?`<ol class="timeline">${marks}</ol>`:''}`;
   }).join('');
@@ -4167,7 +4240,7 @@ function renderStudio(){
   renderHome();
   renderTasks();
   if (activePage()==='media' && mediaReady) renderMedia();
-  for (const state of watches.values()) if (state.done) renderCreation(state);
+  for (const state of watches.values()) renderCreation(state);
   if (index>=0 && !focused.isConnected){
     const key = owner.dataset.id ? 'id' : 'name';
     const row = [...document.querySelectorAll('.tab.active [data-'+key+']')].find(el=>el.dataset[key]===owner.dataset[key]);
@@ -4178,11 +4251,12 @@ async function loadTasks(){
   libraryRequest?.abort();
   const controller = new AbortController();
   libraryRequest = controller;
+  const requestedIds = [...watches.values(),...backgroundTasks.values()].map(w=>w.id).slice(0,32);
   const query = new URLSearchParams({page:taskPage,limit:taskPageSize,asc:taskSortDesc?'0':'1',
     q:$('taskSearch').value,status:$('taskStatusFilter').value,kind:$('taskKindFilter').value,
     start:$('taskDateFrom').value,end:$('taskDateTo').value,mp:_mediaPage,ml:_mediaPageSize,
     search:$('mediaSearch').value,date:$('mediaDay').value,type:_mediaKind,
-    favorite:$('favoritesOnly').checked?'1':'0',watch:[...watches.values()].map(w=>w.id).join(',')});
+    favorite:$('favoritesOnly').checked?'1':'0',watch:requestedIds.join(',')});
   const timer = setTimeout(()=>controller.abort(),16000);
   const options = {signal:controller.signal,cache:'no-store'};
   const [snapshot,board] = await Promise.allSettled([
@@ -4212,6 +4286,16 @@ async function loadTasks(){
   allTasks = library.tasks;
   mediaByName = new Map(library.media.map(m=>[m.name,m]));
   if (board.value?.rows) latency = new Map(board.value.rows.map(r=>[r.id,r]));
+  for (const [id,state] of backgroundTasks){
+    if (!requestedIds.includes(id)) continue;
+    const record = allTasks.find(t=>t.id===id);
+    if (record && !['succeeded','failed'].includes(_normTaskStatus(record.status))){
+      state.task = record;
+      continue;
+    }
+    if (record) notifyResult(state,record);
+    backgroundTasks.delete(id);
+  }
   for (const state of watches.values()){
     const record = allTasks.find(t=>t.id===state.id);
     if (!record || state.done || state.busy || !['succeeded','failed'].includes(_normTaskStatus(record.status))) continue;
@@ -4221,8 +4305,9 @@ async function loadTasks(){
     state.task = record;
     state.failures = 0;
     state.stopped = '';
-    $(creators[state.kind]+'Btn').disabled = false;
   }
+  rememberPending();
+  watchResults();
   syncMediaSelection();
   renderStudio();
 }

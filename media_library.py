@@ -144,7 +144,7 @@ def library_page(tasks, media, query):
     works = file_page.pop('items')
     file_page['names'] = [m['name'] for m in works]
     visible = {m['name']:m for m in works + media[:6]}
-    for tid in query.get('watch','').split(',')[:2]:
+    for tid in query.get('watch','').split(',')[:32]:
         if tid in by_id:
             linked[tid] = by_id[tid]
     for m in visible.values():

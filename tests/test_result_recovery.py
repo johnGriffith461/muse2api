@@ -70,6 +70,28 @@ class LateResultTests(unittest.TestCase):
         self.engine._download_fallback.assert_called_once()
         self.engine._send.assert_called_once()
 
+    def test_native_video_receipt(self):
+        import hashlib
+        import re
+        self.engine._ensure_local().download_dir = str(self.directory)
+        def save(script, **kwargs):
+            if 'createObjectURL' not in script:
+                return '{}'
+            name = re.search(r'muse-save-[a-f0-9]{32}', script).group()
+            (self.directory / (name + '.mp4')).write_bytes(b'video')
+            return dict(ext='.mp4', size=5, read_ms=15)
+        with patch.object(self.engine, '_wait_attachment', return_value=dict(vSrc='blob:video')):
+            self.engine.page = Mock()
+            self.engine.page.js.side_effect = save
+            import time
+            result = self.engine._generate_attached('test', 'video', time.monotonic()+10, None, None, set())
+        self.engine.extract_bytes.assert_not_called()
+        self.assertEqual(Path(result['path']).read_bytes(), b'video')
+        row = self.diag.data['attempts'][0]
+        self.assertEqual(row['receipt']['sha256'], hashlib.sha256(b'video').hexdigest())
+        self.assertEqual(row['browser_read'], 0.015)
+        self.assertIn('published', row['events'])
+
     def test_budget(self):
         self.assertEqual([self.diag.late_window(n) for n in [600, 239, 20]], [120, 241, 300])
         self.assertEqual(TaskDiagnostics(self.store, 'explicit', 100).late_window(100), 0)

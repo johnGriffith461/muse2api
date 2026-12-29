@@ -164,7 +164,7 @@ function diagnosticPanel(task){
   const data = task.diagnostics;
   const failed = _normTaskStatus(task.status)==='failed';
   if (task.kind!=='video' || (!data && !failed)) return '';
-  const labels = {awaiting_file:'上游回复已生成，继续等待视频附件',retry_read:'重新读取原任务附件',checking:'进入附加等待，仅核对原任务成片',channel_busy:'上游回复通道繁忙',reported_retry:'上游称已重试，受理情况未知',waiting:'开始等待附件',activity:'观察到处理活动',reply:'检测到新回复',candidate:'发现候选附件',read_failed:'附件读取失败',reference:'排除重复的参考素材',download:'尝试下载文件',success:'成功取回',busy:'上游反馈繁忙',no_result:'等待超时，未检测到新成片',retrieval:'发现附件，取回失败',delivery:'未确认送达',timeout:'处理超时',quota:'上游反馈额度耗尽',queue:'排队超时',cancelled:'已取消',deadline:'生成时限已到',limit:'已达到尝试次数上限',short:'剩余时间不足',rejected:'请求被拒绝',unavailable:'无法开始下一次尝试',other:'其他异常'};
+  const labels = {viewer:'打开视频预览',native_file:'浏览器直存完成',buffered_file:'附件读取完成',native_fallback:'切换到兼容读取',receipt:'完成校验并记录回执',published:'文件可用',awaiting_file:'上游回复已生成，继续等待视频附件',retry_read:'重新读取原任务附件',checking:'进入附加等待，仅核对原任务成片',channel_busy:'上游回复通道繁忙',reported_retry:'上游称已重试，受理情况未知',waiting:'开始等待附件',activity:'观察到处理活动',reply:'检测到新回复',candidate:'发现候选附件',read_failed:'附件读取失败',reference:'排除重复的参考素材',download:'尝试下载文件',success:'成功取回',busy:'上游反馈繁忙',no_result:'等待超时，未检测到新成片',retrieval:'发现附件，取回失败',delivery:'未确认送达',timeout:'处理超时',quota:'上游反馈额度耗尽',queue:'排队超时',cancelled:'已取消',deadline:'生成时限已到',limit:'已达到尝试次数上限',short:'剩余时间不足',rejected:'请求被拒绝',unavailable:'无法开始下一次尝试',other:'其他异常'};
   const outcome = task.recovered ? '<p>已按任务回执核对文件并恢复成片。</p>' :
     videoResultUncertain(task) ? '<p>服务未取回成片，上游最终结果未知。请先查看媒体库，再决定是否重新生成。</p>' : '';
   const legacy = value=>{
@@ -185,11 +185,22 @@ function diagnosticPanel(task){
   const parallel = data.attempts.some(item=>item.lane>1);
   const lane = n=>parallel?'并行 '+Number(n)+' · ':'';
   const rows = data.attempts.map(item=>{
+    const e = item.events;
+    const stages = [];
+    function span(label,from,to){
+      if (Number.isFinite(from) && Number.isFinite(to) && to>=from) stages.push(label+' '+secondsText(to-from));
+    }
+    span('等候附件',e.waiting,e.viewer || e.candidate);
+    span('加载附件',e.viewer,e.candidate);
+    span('取回至结束',e.candidate,item.end);
+    if (Number.isFinite(item.browser_read)) stages.push('浏览器读取 '+secondsText(item.browser_read));
+    span('校验与保存',e.native_file || e.buffered_file,e.published);
     const result = item.result ? labels[item.result] : data.finished?'结束状态未知':'处理中';
     const marks = Object.entries(item.events).map(([key,ts])=>`<li>${esc(labels[key])}<time>${fmtTime(ts).slice(11)}</time></li>`).join('');
     return `<p><b>${lane(item.lane)}第 ${Number(item.number)} 次 · ${esc(result)}</b></p>
       <div>${fmtTime(item.start)} → ${item.end?fmtTime(item.end):'—'}</div>
       <div>开始时剩余 ${secondsText(item.remaining)} · 本次耗时 ${secondsText(item.elapsed)}</div>
+      ${stages.length?`<div>${stages.join(' · ')}</div>`:''}
       ${item.extra_seconds?`<div>额外核对时限 ${secondsText(item.extra_seconds)}</div>`:''}
       ${marks?`<ol class="timeline">${marks}</ol>`:''}`;
   }).join('');
@@ -303,7 +314,7 @@ function renderStudio(){
   renderHome();
   renderTasks();
   if (activePage()==='media' && mediaReady) renderMedia();
-  for (const state of watches.values()) if (state.done) renderCreation(state);
+  for (const state of watches.values()) renderCreation(state);
   if (index>=0 && !focused.isConnected){
     const key = owner.dataset.id ? 'id' : 'name';
     const row = [...document.querySelectorAll('.tab.active [data-'+key+']')].find(el=>el.dataset[key]===owner.dataset[key]);
@@ -314,11 +325,12 @@ async function loadTasks(){
   libraryRequest?.abort();
   const controller = new AbortController();
   libraryRequest = controller;
+  const requestedIds = [...watches.values(),...backgroundTasks.values()].map(w=>w.id).slice(0,32);
   const query = new URLSearchParams({page:taskPage,limit:taskPageSize,asc:taskSortDesc?'0':'1',
     q:$('taskSearch').value,status:$('taskStatusFilter').value,kind:$('taskKindFilter').value,
     start:$('taskDateFrom').value,end:$('taskDateTo').value,mp:_mediaPage,ml:_mediaPageSize,
     search:$('mediaSearch').value,date:$('mediaDay').value,type:_mediaKind,
-    favorite:$('favoritesOnly').checked?'1':'0',watch:[...watches.values()].map(w=>w.id).join(',')});
+    favorite:$('favoritesOnly').checked?'1':'0',watch:requestedIds.join(',')});
   const timer = setTimeout(()=>controller.abort(),16000);
   const options = {signal:controller.signal,cache:'no-store'};
   const [snapshot,board] = await Promise.allSettled([
@@ -348,6 +360,16 @@ async function loadTasks(){
   allTasks = library.tasks;
   mediaByName = new Map(library.media.map(m=>[m.name,m]));
   if (board.value?.rows) latency = new Map(board.value.rows.map(r=>[r.id,r]));
+  for (const [id,state] of backgroundTasks){
+    if (!requestedIds.includes(id)) continue;
+    const record = allTasks.find(t=>t.id===id);
+    if (record && !['succeeded','failed'].includes(_normTaskStatus(record.status))){
+      state.task = record;
+      continue;
+    }
+    if (record) notifyResult(state,record);
+    backgroundTasks.delete(id);
+  }
   for (const state of watches.values()){
     const record = allTasks.find(t=>t.id===state.id);
     if (!record || state.done || state.busy || !['succeeded','failed'].includes(_normTaskStatus(record.status))) continue;
@@ -357,8 +379,9 @@ async function loadTasks(){
     state.task = record;
     state.failures = 0;
     state.stopped = '';
-    $(creators[state.kind]+'Btn').disabled = false;
   }
+  rememberPending();
+  watchResults();
   syncMediaSelection();
   renderStudio();
 }

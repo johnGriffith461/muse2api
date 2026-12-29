@@ -1,5 +1,50 @@
 const creators = {image:'img', video:'vid'};
 const watches = new Map();
+const backgroundTasks = new Map();
+let resultRequest;
+let resultRetry;
+function pendingTasks(){
+  return [...watches.values(), ...backgroundTasks.values()].filter(state=>!state.done && !state.stopped);
+}
+function rememberPending(){
+  saveStudio('pending',pendingTasks().map(({kind,id})=>({kind,id})));
+}
+function watchResults(){
+  if (typeof window==='undefined') return;
+  const ids = pendingTasks().map(state=>state.id).slice(0,32).sort().join(',');
+  if (ids === resultRequest?.ids) return;
+  clearTimeout(resultRetry);
+  resultRequest?.controller.abort();
+  resultRequest = null;
+  if (ids) waitForResults(ids);
+}
+async function waitForResults(ids){
+  const controller = new AbortController();
+  const request = {ids,controller};
+  resultRequest = request;
+  const timer = setTimeout(()=>controller.abort(),16000);
+  let delay = 100;
+  try {
+    const result = await api('/admin/task-events?ids='+encodeURIComponent(ids),{signal:controller.signal,cache:'no-store'});
+    if (request !== resultRequest) return;
+    if (!Array.isArray(result?.ready)) throw new Error();
+    if (result.ready.length){
+      await loadTasks();
+      if (request !== resultRequest) return;
+      delay = 2000;
+    } else if (backgroundTasks.size) await loadTasks();
+  } catch {
+    if (request !== resultRequest) return;
+    delay = 8000;
+    if (backgroundTasks.size) await loadTasks();
+  } finally {
+    clearTimeout(timer);
+    if (request === resultRequest){
+      resultRequest = null;
+      resultRetry = setTimeout(watchResults, delay);
+    }
+  }
+}
 const creationPaths = {image:'/v1/images/tasks', video:'/v1/videos'};
 
 function readStudio(key){
@@ -66,13 +111,17 @@ function notifyResult(state,task){
   } catch {toast('此浏览器仅支持页面内提醒','warn');}
 }
 function initCreators(){
+  for (const item of readStudio('pending') || []){
+    if (creators[item.kind] && item.id) backgroundTasks.set(item.id,{...item,tracking:true});
+  }
   for (const [kind,key] of Object.entries(creators)){
     fillDraft(kind, readStudio('draft.'+kind) || {});
     $('tab-'+kind).addEventListener('input', () => updateDraft(kind));
     const last = readStudio('last.'+kind);
-    if (last?.id) watchCreation(kind, last);
+    if (last?.id) watchCreation(kind, last, backgroundTasks.has(last.id));
     else if (last?.unknown) creationUnknown(kind);
   }
+  watchResults();
 }
 function creationUnknown(kind){
   const key = creators[kind];
@@ -121,12 +170,13 @@ async function submitOnce(kind){
   }
   const previous = watches.get(kind)?.task;
   const uncertain = [previous,...allTasks].find(t=>t?.kind===kind && t.prompt?.trim()===data.prompt && videoResultUncertain(t));
-  const recent = allTasks.find(t=>t.kind===kind && t.prompt?.trim()===data.prompt &&
+  const recent = [...pendingTasks().map(state=>state.task).filter(Boolean),...allTasks].find(t=>t.kind===kind && t.prompt?.trim()===data.prompt &&
     (['processing','queued','running','pending'].includes(t.status) || Date.now()/1000-t.created_at<300));
   if (uncertain){
     if (!confirm('同一提示词的上次任务尚未确认成片，再次生成可能重复消耗额度。仍要提交吗？')) return;
   } else if (recent && !confirm('近期已有相同提示词的任务，仍要再次生成吗？')) return;
-  watches.delete(kind);
+  if (pendingTasks().length >= 30) return toast('当前跟踪的任务较多，请等部分任务完成后再提交','warn');
+  moveToBackground(kind);
   btn.disabled = true;
   const box = $(key+'Res');
   box.hidden = false;
@@ -146,13 +196,24 @@ async function submitOnce(kind){
   const last = {id:task.id, size:data.size, duration:data.duration};
   saveStudio('last.'+kind,last);
   saveStudio('params.'+task.id,last);
-  watchCreation(kind,last,true);
+  watchCreation(kind,last,true,{...task,kind,prompt:data.prompt});
 }
-function watchCreation(kind,last,tracking=false){
-  clearTimeout(watches.get(kind)?.timer);
-  const state = {kind, id:last.id, tracking, failures:0};
+function moveToBackground(kind){
+  const previous = watches.get(kind);
+  if (!previous) return;
+  clearTimeout(previous.timer);
+  if (!previous.done && !previous.stopped) backgroundTasks.set(previous.id,previous);
+  watches.delete(kind);
+}
+function watchCreation(kind,last,tracking=false,task=null){
+  moveToBackground(kind);
+  const previous = backgroundTasks.get(last.id);
+  backgroundTasks.delete(last.id);
+  const state = {kind,id:last.id,tracking:tracking || !!previous?.tracking,failures:0,task:task || previous?.task};
   watches.set(kind,state);
-  $(creators[kind]+'Btn').disabled = true;
+  $(creators[kind]+'Btn').disabled = false;
+  rememberPending();
+  watchResults();
   checkCreation(kind);
 }
 function renderCreation(state){
@@ -164,12 +225,13 @@ function renderCreation(state){
   if (state.stopped) notice = state.stopped + ' ' + retry;
   else if (state.failures) notice = '查询暂时中断 · '+fmtTime(state.next/1000).slice(11)+' 再查 '+retry;
   else if (!state.done) notice = '正在查询… '+retry;
+  const others = [...backgroundTasks.values()].filter(t=>t.kind===state.kind).length;
+  if (others) notice += ` <button class="ghost mini" onclick="showTasks('active')">另有 ${others} 个任务进行中</button>`;
   box.innerHTML = notice + (task ? taskRow(task) : '');
 }
 async function checkCreation(kind){
   const state = watches.get(kind);
   if (!state || state.busy || state.done) return;
-  $(creators[kind]+'Btn').disabled = true;
   clearTimeout(state.timer);
   state.busy = true;
   state.stopped = '';
@@ -179,7 +241,7 @@ async function checkCreation(kind){
     const task = await api(creationPaths[kind]+'/'+encodeURIComponent(state.id), {signal:AbortSignal.timeout(16000)});
     if (task?.id !== state.id || !task.status) throw new Error();
     if (watches.get(kind) !== state) return;
-    state.task = task;
+    state.task = {...state.task,...task};
     state.failures = 0;
     const done = ['succeeded','failed'].includes(_normTaskStatus(task.status));
     if (done && state.tracking) notifyResult(state,task);
@@ -198,7 +260,7 @@ async function checkCreation(kind){
     state.busy = false;
     if (watches.get(kind) !== state) return;
     state.next = Date.now()+delay;
-    $(creators[kind]+'Btn').disabled = !(state.done || state.stopped);
+    if (state.done || state.stopped){rememberPending();watchResults();}
     if (!state.done && !state.stopped) state.timer = setTimeout(() => checkCreation(kind), delay);
     renderCreation(state);
   }

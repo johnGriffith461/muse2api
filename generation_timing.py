@@ -128,7 +128,11 @@ class TaskDiagnostics:
                 self.data['stops'][str(lane)] = value
             elif lane in self.active:
                 row, start = self.active[lane]
-                if stage == 'receipt':
+                if stage == 'native_file':
+                    row['browser_read'] = value
+                    row['events'][stage] = now
+                elif stage == 'receipt':
+                    row['events'][stage] = now
                     name, size, digest = value
                     row['receipt'] = dict(task_id=self.task_id, filename=name, size=size, sha256=digest)
                 elif stage == 'checking':

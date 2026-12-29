@@ -1982,6 +1982,8 @@ def _queue_image(req: ImageRequest, prompt: str, reference_images: list[str],
         except Exception as exc:  # noqa: BLE001
             store.update_task(tid, status="failed", error=str(exc),
                               **timing.finish())
+        finally:
+            _notify_result(tid)
 
     threading.Thread(target=worker, daemon=True).start()
     return JSONResponse(status_code=202, content={
@@ -2195,6 +2197,8 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
             if current and current.get("status") in ("queued", "processing"):
                 outcome = _recover_video(current) or dict(status="failed", error=str(exc))
                 store.update_task(task["id"], **outcome, **timing.finish(), diagnostics=detail)
+        finally:
+            _notify_result(task["id"])
 
     threading.Thread(target=worker, daemon=True).start()
     return {"id": task["id"], "task_id": task["id"], "object": "video.task", "status": "queued",
@@ -3344,6 +3348,54 @@ def extension_files():
 
 
 # ------------------------- 管理：任务 / 媒体 -------------------------
+# Workers run in threads. A waiter subscribes before inspecting the store so
+# completion between the first status check and registration cannot be lost.
+_result_waiters = {}
+_waiter_lock = threading.Lock()
+
+
+def _notify_result(task_id):
+    with _waiter_lock:
+        waiters = _result_waiters.pop(task_id, ())
+    for loop, event in waiters:
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            pass  # The client loop has already closed.
+
+
+@app.get("/admin/task-events")
+async def wait_for_results(ids: str, _=Depends(auth)):
+    task_ids = set(ids.split(','))
+    if len(task_ids) > 32 or any(not re.fullmatch(r'task_[a-f0-9]{20}', tid) for tid in task_ids):
+        raise HTTPException(400, '任务编号无效')
+    event = asyncio.Event()
+    waiter = (asyncio.get_running_loop(), event)
+    with _waiter_lock:
+        for tid in task_ids:
+            _result_waiters.setdefault(tid, set()).add(waiter)
+    try:
+        def finished():
+            return [tid for tid in task_ids if (store.get_task(tid) or {}).get('status')
+                    not in ('queued', 'processing')]
+        ready = finished()
+        if not ready:
+            try:
+                await asyncio.wait_for(event.wait(), timeout=12)
+            except asyncio.TimeoutError:
+                pass
+            ready = finished()
+        return JSONResponse({'ready': ready}, headers={'Cache-Control': 'no-store'})
+    finally:
+        with _waiter_lock:
+            for tid in task_ids:
+                listeners = _result_waiters.get(tid)
+                if listeners:
+                    listeners.discard(waiter)
+                    if not listeners:
+                        del _result_waiters[tid]
+
+
 @app.get("/admin/tasks")
 def admin_tasks(limit: int = 50, _=Depends(auth)):
     return {"tasks": store.list_tasks(limit)}
