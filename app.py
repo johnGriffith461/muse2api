@@ -3835,6 +3835,14 @@ def _check_update_sync(force: bool = False, _auto_upgrade: bool = False) -> dict
     if has_git:
         changed = _git(["status", "--porcelain", "--", *TRACKED_REPO_PATHS])
         local_dirty = changed.returncode == 0 and bool(changed.stdout.strip())
+    # 本地可能比远端"更新"：服务器上做了本地提交（local-snapshot 分支）。
+    # 只比 sha 是否相等会把"本地领先"误报成"有新版本可更新"，
+    # 而那个按钮会 git checkout -f 到远端，等于把本地提交全抹掉。
+    local_ahead = False
+    if has_git and local_sha:
+        anc = _git(["merge-base", "--is-ancestor", local_sha, "origin/" + REPO_REF])
+        # 返回 0 表示 local 是 origin 的祖先（落后）；1 表示本地领先或分叉。
+        local_ahead = anc.returncode == 1
     remote_version, remote_sha, remote_commit, remote_msg, remote_time = "", "", "", "", ""
     commits, highlights, highlights_en, errors = [], [], [], []
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "muse2api-updater"}
@@ -3870,13 +3878,16 @@ def _check_update_sync(force: bool = False, _auto_upgrade: bool = False) -> dict
     except Exception:
         errors.append("远端版本文件读取失败")
     verified = bool(local_sha and remote_sha and remote_version)
-    has_update = bool((local_sha and remote_sha and local_sha != remote_sha) or
-                      (remote_version and local_version != remote_version))
+    # 本地领先时绝不能报"有更新"：点下去会覆盖掉本地提交。
+    has_update = (not local_ahead) and bool(
+        (local_sha and remote_sha and local_sha != remote_sha)
+        or (remote_version and local_version != remote_version))
     data = {"repo_url": REPO_URL, "repo_ref": REPO_REF, "has_git": has_git,
             "local_version": local_version, "local_sha": local_sha,
             "remote_version": remote_version, "remote_sha": remote_sha, "remote_commit": remote_commit,
             "remote_msg": remote_msg, "remote_time": remote_time,
-            "has_update": has_update, "up_to_date": (not has_update and not local_dirty) if verified else None,
+            "has_update": has_update, "local_ahead": local_ahead,
+            "up_to_date": (not has_update and not local_dirty) if verified else None,
             "local_dirty": local_dirty,
             "check_error": "; ".join(errors), "managed_deployment": MANAGED_DEPLOYMENT,
             "highlights": highlights, "highlights_en": highlights_en,
@@ -3895,6 +3906,25 @@ def _upgrade_from_github_sync() -> dict:
     target = _check_update_sync(force=True, _auto_upgrade=False).get("remote_commit", "")
     if not re.fullmatch(r"[0-9a-f]{40}", target):
         raise HTTPException(502, "无法确认远端目标提交，未执行更新")
+    status_now = _check_update_sync(force=True, _auto_upgrade=False)
+    # 本地领先于远端（服务器上做过本地提交）时，checkout -f 会把那些改动全抹掉。
+    # 这种情况必须拒绝，让维护者明确知道要先推送或先备份。
+    if status_now.get("local_ahead"):
+        raise HTTPException(
+            409,
+            "本地提交领先于远端仓库，直接更新会覆盖本地改动。"
+            f"请先把本地提交（{(status_now.get('local_sha') or '')[:7]}）"
+            "推送到远端，或用备份脚本还原后再更新。")
+    # 更新前强制留一份可回退快照：哪怕是正常更新，出问题也能一键还原。
+    backup_script = os.environ.get("MUSE2API_BACKUP_SCRIPT", "/data/muse2api-backups/backup.sh")
+    if os.path.isfile(backup_script):
+        try:
+            import subprocess
+            subprocess.run([backup_script, "pre-upgrade"], capture_output=True,
+                           timeout=180, check=False)
+            log.info("【一键更新】已创建更新前快照")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("【一键更新】更新前快照失败（继续更新）: %s", exc)
     token = _read_env_key("GITHUB_TOKEN")
     prefix, update_proxy, _ = _github_update_transport(token=token)
     upgraded_via = ""

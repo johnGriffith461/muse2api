@@ -209,6 +209,14 @@ class Store:
                    "enabled": True, "created_at": now,
                    "last_used": None, "last_keepalive": None, "use_count": 0,
                    "ok": None, "note": "", "synced_at": None}
+            # 标签只截了邮箱前 12 位，不同号很容易撞名（elizabethmil... 一类）。
+            # 面板上两个同名号根本分不出哪个是哪个，所以自动加序号后缀。
+            base = acc["label"]
+            if any(a.get("label") == base for a in self.accounts):
+                n = 2
+                while any(a.get("label") == f"{base}-{n}" for a in self.accounts):
+                    n += 1
+                acc["label"] = f"{base}-{n}"
             self.accounts.append(acc)
             _write(self.cfg.accounts_file, self.accounts)
             return acc
