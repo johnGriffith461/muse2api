@@ -12,65 +12,32 @@ function _normTaskStatus(st){
   return st || '';
 }
 
-function updateTaskStats(ts){
-  let done = 0, run = 0, queue = 0, fail = 0;
-  for (const item of ts){
-    const s = _normTaskStatus(item.status);
-    if (s === 'succeeded') done++;
-    else if (s === 'processing') run++;
-    else if (s === 'queued') queue++;
-    else if (s === 'failed') fail++;
-  }
-  if ($('tTotal')) $('tTotal').textContent = ts.length;
-  if ($('tDone'))  $('tDone').textContent  = done;
-  if ($('tRun'))   $('tRun').textContent   = run;
-  if ($('tQueue')) $('tQueue').textContent = queue;
-  if ($('tFail'))  $('tFail').textContent  = fail;
+let library;
+let filterTimer;
+function requestPage(){
+  clearTimeout(filterTimer);
+  filterTimer = setTimeout(loadTasks,160);
 }
-
-function getFilteredTasks(){
-  const q = ($('taskSearch')?.value || '').trim().toLowerCase();
-  const st = $('taskStatusFilter')?.value || '';
-  const kind = $('taskKindFilter')?.value || '';
-  const dFrom = $('taskDateFrom')?.value || '';
-  const dTo = $('taskDateTo')?.value || '';
-  const fromTs = dFrom ? new Date(dFrom + 'T00:00:00+08:00').getTime() / 1000 : 0;
-  const toTs = dTo ? new Date(dTo + 'T23:59:59.999+08:00').getTime() / 1000 : 0;
-
-  const hasFilter = !!(q || st || kind || dFrom || dTo);
-  if ($('taskFilterReset')) $('taskFilterReset').style.display = hasFilter ? '' : 'none';
-
-  const list = allTasks.filter(item => {
-    if (!matchStatus(item,st)) return false;
-    if (kind && (item.kind || '') !== kind) return false;
-    if (fromTs && (item.created_at || 0) < fromTs) return false;
-    if (toTs && (item.created_at || 0) > toTs) return false;
-    if (q){
-      const hay = `${item.id || ''} ${item.prompt || ''} ${item.account || ''} ${item.error || ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-
-  list.sort((a, b) => {
-    const da = a.created_at || 0, db = b.created_at || 0;
-    return taskSortDesc ? (db - da) : (da - db);
-  });
-  return { list, hasFilter };
+function updateTaskStats(){
+  const counts = library?.counts || {};
+  $('tTotal').textContent = counts.total || 0;
+  $('tDone').textContent = counts.succeeded || 0;
+  $('tRun').textContent = counts.processing || 0;
+  $('tQueue').textContent = counts.queued || 0;
+  $('tFail').textContent = counts.failed || 0;
 }
-
 function renderTasks(){
-  const { list, hasFilter } = getFilteredTasks();
-  const total = list.length;
+  const hasFilter = ['taskSearch','taskStatusFilter','taskKindFilter','taskDateFrom','taskDateTo'].some(id=>$(id).value);
+  $('taskFilterReset').style.display = hasFilter ? '' : 'none';
+  const total = library?.taskPage.total || 0;
   const pages = Math.max(1, Math.ceil(total / taskPageSize));
-  if (taskPage > pages) taskPage = pages;
-  const start = (taskPage - 1) * taskPageSize;
-  const slice = list.slice(start, start + taskPageSize);
+  const slice = (library?.taskPage.ids || []).map(findTask).filter(Boolean);
+  const count = library?.counts.total || 0;
 
   if ($('taskSortArrow')) $('taskSortArrow').textContent = taskSortDesc ? '↓' : '↑';
   if ($('taskPagerInfo')){
     $('taskPagerInfo').textContent = hasFilter
-      ? (LANG === 'en' ? `Showing ${total} of ${allTasks.length} tasks` : `筛选出 ${total} / ${allTasks.length} 条任务`)
+      ? (LANG === 'en' ? `Showing ${total} of ${count} tasks` : `筛选出 ${total} / ${count} 条任务`)
       : (LANG === 'en' ? `${total} tasks total` : `共 ${total} 条任务`);
   }
 
@@ -89,12 +56,12 @@ function renderTasks(){
     $('taskPagerBtns').innerHTML = btns.join('');
   }
 
-  const empty = allTasks.length ? '没有符合筛选条件的任务' : '暂无任务记录';
+  const empty = count ? '没有符合筛选条件的任务' : '暂无任务记录';
   const notice = taskError && allTasks.length ? '<p class="problem">查询暂时中断 · 显示上次结果，将自动重试</p>' : '';
   $('taskBody').innerHTML = notice + (slice.map(taskRow).join('') || taskError || empty);
 }
 
-function onTaskFilterChange(){ taskPage = 1; renderTasks(); }
+function onTaskFilterChange(){ taskPage = 1; requestPage(); }
 function resetTaskFilters(){
   if ($('taskSearch')) $('taskSearch').value = '';
   if ($('taskStatusFilter')) $('taskStatusFilter').value = '';
@@ -102,14 +69,14 @@ function resetTaskFilters(){
   if ($('taskDateFrom')) $('taskDateFrom').value = '';
   if ($('taskDateTo')) $('taskDateTo').value = '';
   taskPage = 1;
-  renderTasks();
+  requestPage();
 }
-function toggleTaskSort(){ taskSortDesc = !taskSortDesc; taskPage = 1; renderTasks(); }
-function goTaskPage(p){ taskPage = Math.max(1, p); renderTasks(); }
+function toggleTaskSort(){ taskSortDesc = !taskSortDesc; taskPage = 1; requestPage(); }
+function goTaskPage(p){ taskPage = Math.max(1, p); requestPage(); }
 function onTaskPageSizeChange(){
   taskPageSize = Number($('taskPageSize')?.value) || 20;
   taskPage = 1;
-  renderTasks();
+  requestPage();
 }
 
 async function delTask(id){

@@ -95,7 +95,7 @@
       </button>
       <button hidden data-t="storage">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 14h18l-3-9H6zM3 14v5h18v-5M7 17h1"/></svg>
-        <span>存储管理</span>
+        <span>服务器监控</span>
       </button>
       <button data-t="settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -160,17 +160,19 @@
 
   <section class="tab active" id="tab-home">
     <div class="studio-head"><h1>总览</h1><div class="actions"><button class="ghost" onclick="goTab('image')">图片创作</button><button onclick="goTab('video')">视频创作</button></div></div>
+    <button class="ghost" id="healthStrip" hidden onclick="goTab('storage')"></button>
     <div id="homeMetrics" class="numbers">正在加载任务…</div>
     <p id="coverage" class="subtle"></p>
     <div class="card" id="activeArea" hidden><div class="studio-head"><h3>进行中</h3><button class="ghost mini" onclick="showTasks('active')">全部进行中</button></div><div id="activeList"></div></div>
     <div class="studio-head"><h3>最近生成</h3><button class="ghost mini" onclick="goTab('media')">进入媒体库 →</button></div>
     <div id="recent" class="recent"></div>
   </section>
-  <section class="tab" id="tab-usage"><h1>用量统计</h1><div id="usageSummary" class="card">加载中…</div></section>
-  <section class="tab" id="tab-storage"><h1>存储管理</h1><div id="storageInfo" class="card">加载中…</div></section>
-  <section class="tab" id="tab-calls"><h1>调用记录</h1><div class="card">
+  <section class="tab" id="tab-usage"><div class="studio-head"><h1>用量统计</h1><select id="usageRange" aria-label="统计范围" onchange="renderMetrics()"><option value="1">今天</option><option value="0">昨天</option><option value="7" selected>近 7 天</option><option value="30">近 30 天</option></select></div><div id="usageSummary" class="card">加载中…</div></section>
+  <section class="tab" id="tab-storage"><div class="studio-head"><h1>服务器监控</h1><div class="actions"><select id="resourceRange" aria-label="趋势范围" onchange="renderMetrics()"><option value="24">近 24 小时</option><option value="168">近 7 天</option></select><button class="ghost" onclick="loadMetrics()">刷新</button></div></div>
+    <div id="resourceInfo"></div><div id="storageInfo" class="card">加载中…</div></section>
+  <section class="tab" id="tab-calls"><div class="studio-head"><h1>调用记录</h1><button class="ghost" onclick="exportCalls()">导出筛选结果 CSV</button></div><div class="card">
     <div class="actions filters" oninput="renderMetrics()">
-      <select id="callScope" aria-label="统计来源" onchange="renderMetrics()"><option value="logs">历史客户端</option><option value="keys">按脱敏标识</option></select>
+      <select id="callScope" aria-label="统计来源" onchange="renderMetrics()"><option value="logs">按客户端</option><option value="keys">按脱敏标识</option></select>
       <select id="callSource" aria-label="来源筛选" onchange="renderMetrics()"><option value="">全部来源</option></select>
       <input id="callDay" type="date" aria-label="调用日期">
       <input id="callRoute" type="search" placeholder="搜索接口" aria-label="搜索接口">

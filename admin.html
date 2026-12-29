@@ -715,6 +715,23 @@ nav.tabs .nav-group{padding-block:10px 4px}
   .task-row .actions{gap:3px}.task-row .actions button,.task-row .actions a{padding:6px 8px}
   #tab-calls td,#tab-calls th{padding:6px;font-size:12px}
 }
+
+#healthStrip{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 18px;width:100%;margin:0 0 14px;padding:11px 14px;color:var(--muted);font-variant-numeric:tabular-nums}
+#healthStrip b{color:var(--text)}#healthStrip.warning{border-color:var(--warn)}#healthStrip.critical{border-color:var(--bad)}
+.resource-grid,.size-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.resource,.size-grid div{border-radius:10px;border:1px solid var(--line2);padding:14px;background:var(--panel);color:var(--muted)}
+.resource strong,.size-grid b{display:block;color:var(--text);font-size:20px;margin:5px 0;font-variant-numeric:tabular-nums}
+.resource svg{display:block;width:100%;height:54px;color:#6daaff;background:linear-gradient(transparent 49%,var(--line) 50%,transparent 51%)}
+.resource:nth-child(even) svg{color:var(--ok)}.size-grid b{font-size:15px}
+.timeline{display:grid;gap:6px;padding:0;list-style:none}.timeline li{border-left:2px solid var(--accent);padding:3px 10px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:5px}
+.timeline time{color:var(--muted);font-variant-numeric:tabular-nums}
+#tab-storage select,#usageRange{width:auto;background:var(--panel);padding:7px;color:var(--text);border:1px solid var(--line2);border-radius:8px}
+@media(max-width:760px){.resource-grid,.size-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.resource strong{font-size:17px}#healthStrip{font-size:12px;gap:6px 10px}.resource{padding:10px}}
+
+.favorites-filter{display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer}
+.filters #favoritesOnly{flex:none;accent-color:var(--accent);width:17px;height:17px}
+.tile .favorite{margin-top:8px}.tile .favorite[aria-pressed=true]{color:var(--warn);border-color:var(--warn)}
+#tab-tasks .card-bar-right{flex-wrap:wrap}
 </style>
 </head>
 <body>
@@ -802,7 +819,7 @@ nav.tabs .nav-group{padding-block:10px 4px}
       </button>
       <button hidden data-t="storage">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 14h18l-3-9H6zM3 14v5h18v-5M7 17h1"/></svg>
-        <span>存储管理</span>
+        <span>服务器监控</span>
       </button>
       <button data-t="settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -867,17 +884,19 @@ nav.tabs .nav-group{padding-block:10px 4px}
 
   <section class="tab active" id="tab-home">
     <div class="studio-head"><h1>总览</h1><div class="actions"><button class="ghost" onclick="goTab('image')">图片创作</button><button onclick="goTab('video')">视频创作</button></div></div>
+    <button class="ghost" id="healthStrip" hidden onclick="goTab('storage')"></button>
     <div id="homeMetrics" class="numbers">正在加载任务…</div>
     <p id="coverage" class="subtle"></p>
     <div class="card" id="activeArea" hidden><div class="studio-head"><h3>进行中</h3><button class="ghost mini" onclick="showTasks('active')">全部进行中</button></div><div id="activeList"></div></div>
     <div class="studio-head"><h3>最近生成</h3><button class="ghost mini" onclick="goTab('media')">进入媒体库 →</button></div>
     <div id="recent" class="recent"></div>
   </section>
-  <section class="tab" id="tab-usage"><h1>用量统计</h1><div id="usageSummary" class="card">加载中…</div></section>
-  <section class="tab" id="tab-storage"><h1>存储管理</h1><div id="storageInfo" class="card">加载中…</div></section>
-  <section class="tab" id="tab-calls"><h1>调用记录</h1><div class="card">
+  <section class="tab" id="tab-usage"><div class="studio-head"><h1>用量统计</h1><select id="usageRange" aria-label="统计范围" onchange="renderMetrics()"><option value="1">今天</option><option value="0">昨天</option><option value="7" selected>近 7 天</option><option value="30">近 30 天</option></select></div><div id="usageSummary" class="card">加载中…</div></section>
+  <section class="tab" id="tab-storage"><div class="studio-head"><h1>服务器监控</h1><div class="actions"><select id="resourceRange" aria-label="趋势范围" onchange="renderMetrics()"><option value="24">近 24 小时</option><option value="168">近 7 天</option></select><button class="ghost" onclick="loadMetrics()">刷新</button></div></div>
+    <div id="resourceInfo"></div><div id="storageInfo" class="card">加载中…</div></section>
+  <section class="tab" id="tab-calls"><div class="studio-head"><h1>调用记录</h1><button class="ghost" onclick="exportCalls()">导出筛选结果 CSV</button></div><div class="card">
     <div class="actions filters" oninput="renderMetrics()">
-      <select id="callScope" aria-label="统计来源" onchange="renderMetrics()"><option value="logs">历史客户端</option><option value="keys">按脱敏标识</option></select>
+      <select id="callScope" aria-label="统计来源" onchange="renderMetrics()"><option value="logs">按客户端</option><option value="keys">按脱敏标识</option></select>
       <select id="callSource" aria-label="来源筛选" onchange="renderMetrics()"><option value="">全部来源</option></select>
       <input id="callDay" type="date" aria-label="调用日期">
       <input id="callRoute" type="search" placeholder="搜索接口" aria-label="搜索接口">
@@ -1289,6 +1308,7 @@ nav.tabs .nav-group{padding-block:10px 4px}
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             <span>刷新</span>
           </button>
+          <button class="ghost mini" id="notifyTasks" onclick="toggleNotifications()">开启系统通知</button>
           <button class="danger mini" onclick="clearTasks()">清空全部</button>
         </div>
       </div>
@@ -1330,6 +1350,7 @@ nav.tabs .nav-group{padding-block:10px 4px}
         <div class="pager-ctrl">
           <div class="pager-btns" id="taskPagerBtns"></div>
           <select id="taskPageSize" class="filter-sel pager-size" onchange="onTaskPageSizeChange()" aria-label="每页条数">
+            <option value="3">3 条/页</option>
             <option value="10">10 条/页</option>
             <option value="20" selected>20 条/页</option>
             <option value="50">50 条/页</option>
@@ -1371,6 +1392,7 @@ nav.tabs .nav-group{padding-block:10px 4px}
           <button class="ghost mini icon-btn" id="btnSelectAllMedia" onclick="toggleSelectAllMedia()" title="全选" aria-label="全选">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
           </button>
+          <label class="favorites-filter" id="streamOption" hidden><input id="streamToDisk" type="checkbox" checked> 直接写入磁盘</label>
           <button class="mini" id="downloadSelected" onclick="downloadSelectedMedia()" hidden>下载选中</button>
           <button class="danger mini icon-btn sel-del-btn" id="btnDelSelectedMedia" onclick="delSelectedMedia()" title="删除选中" aria-label="删除选中" style="display:none">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
@@ -1380,6 +1402,7 @@ nav.tabs .nav-group{padding-block:10px 4px}
       </div>
 
       <div class="actions filters" oninput="filterMedia()">
+        <label class="favorites-filter"><input id="favoritesOnly" type="checkbox"> 只看收藏</label>
         <input id="mediaSearch" type="search" aria-label="搜索媒体" placeholder="提示词、任务 ID 或文件名">
         <input id="mediaDay" type="date" aria-label="文件日期（北京时间）">
         <button class="ghost mini" onclick="resetMedia()">重置</button>
@@ -1392,6 +1415,7 @@ nav.tabs .nav-group{padding-block:10px 4px}
         <div class="pager-ctrl">
           <div class="pager-btns" id="mediaPagerBtns"></div>
           <select id="mediaPageSize" class="filter-sel pager-size" onchange="onMediaPageSizeChange()" aria-label="每页数量">
+            <option value="3">3 个/页</option>
             <option value="12">12 个/页</option>
             <option value="24" selected>24 个/页</option>
             <option value="48">48 个/页</option>
@@ -3103,65 +3127,32 @@ function _normTaskStatus(st){
   return st || '';
 }
 
-function updateTaskStats(ts){
-  let done = 0, run = 0, queue = 0, fail = 0;
-  for (const item of ts){
-    const s = _normTaskStatus(item.status);
-    if (s === 'succeeded') done++;
-    else if (s === 'processing') run++;
-    else if (s === 'queued') queue++;
-    else if (s === 'failed') fail++;
-  }
-  if ($('tTotal')) $('tTotal').textContent = ts.length;
-  if ($('tDone'))  $('tDone').textContent  = done;
-  if ($('tRun'))   $('tRun').textContent   = run;
-  if ($('tQueue')) $('tQueue').textContent = queue;
-  if ($('tFail'))  $('tFail').textContent  = fail;
+let library;
+let filterTimer;
+function requestPage(){
+  clearTimeout(filterTimer);
+  filterTimer = setTimeout(loadTasks,160);
 }
-
-function getFilteredTasks(){
-  const q = ($('taskSearch')?.value || '').trim().toLowerCase();
-  const st = $('taskStatusFilter')?.value || '';
-  const kind = $('taskKindFilter')?.value || '';
-  const dFrom = $('taskDateFrom')?.value || '';
-  const dTo = $('taskDateTo')?.value || '';
-  const fromTs = dFrom ? new Date(dFrom + 'T00:00:00+08:00').getTime() / 1000 : 0;
-  const toTs = dTo ? new Date(dTo + 'T23:59:59.999+08:00').getTime() / 1000 : 0;
-
-  const hasFilter = !!(q || st || kind || dFrom || dTo);
-  if ($('taskFilterReset')) $('taskFilterReset').style.display = hasFilter ? '' : 'none';
-
-  const list = allTasks.filter(item => {
-    if (!matchStatus(item,st)) return false;
-    if (kind && (item.kind || '') !== kind) return false;
-    if (fromTs && (item.created_at || 0) < fromTs) return false;
-    if (toTs && (item.created_at || 0) > toTs) return false;
-    if (q){
-      const hay = `${item.id || ''} ${item.prompt || ''} ${item.account || ''} ${item.error || ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-
-  list.sort((a, b) => {
-    const da = a.created_at || 0, db = b.created_at || 0;
-    return taskSortDesc ? (db - da) : (da - db);
-  });
-  return { list, hasFilter };
+function updateTaskStats(){
+  const counts = library?.counts || {};
+  $('tTotal').textContent = counts.total || 0;
+  $('tDone').textContent = counts.succeeded || 0;
+  $('tRun').textContent = counts.processing || 0;
+  $('tQueue').textContent = counts.queued || 0;
+  $('tFail').textContent = counts.failed || 0;
 }
-
 function renderTasks(){
-  const { list, hasFilter } = getFilteredTasks();
-  const total = list.length;
+  const hasFilter = ['taskSearch','taskStatusFilter','taskKindFilter','taskDateFrom','taskDateTo'].some(id=>$(id).value);
+  $('taskFilterReset').style.display = hasFilter ? '' : 'none';
+  const total = library?.taskPage.total || 0;
   const pages = Math.max(1, Math.ceil(total / taskPageSize));
-  if (taskPage > pages) taskPage = pages;
-  const start = (taskPage - 1) * taskPageSize;
-  const slice = list.slice(start, start + taskPageSize);
+  const slice = (library?.taskPage.ids || []).map(findTask).filter(Boolean);
+  const count = library?.counts.total || 0;
 
   if ($('taskSortArrow')) $('taskSortArrow').textContent = taskSortDesc ? '↓' : '↑';
   if ($('taskPagerInfo')){
     $('taskPagerInfo').textContent = hasFilter
-      ? (LANG === 'en' ? `Showing ${total} of ${allTasks.length} tasks` : `筛选出 ${total} / ${allTasks.length} 条任务`)
+      ? (LANG === 'en' ? `Showing ${total} of ${count} tasks` : `筛选出 ${total} / ${count} 条任务`)
       : (LANG === 'en' ? `${total} tasks total` : `共 ${total} 条任务`);
   }
 
@@ -3180,12 +3171,12 @@ function renderTasks(){
     $('taskPagerBtns').innerHTML = btns.join('');
   }
 
-  const empty = allTasks.length ? '没有符合筛选条件的任务' : '暂无任务记录';
+  const empty = count ? '没有符合筛选条件的任务' : '暂无任务记录';
   const notice = taskError && allTasks.length ? '<p class="problem">查询暂时中断 · 显示上次结果，将自动重试</p>' : '';
   $('taskBody').innerHTML = notice + (slice.map(taskRow).join('') || taskError || empty);
 }
 
-function onTaskFilterChange(){ taskPage = 1; renderTasks(); }
+function onTaskFilterChange(){ taskPage = 1; requestPage(); }
 function resetTaskFilters(){
   if ($('taskSearch')) $('taskSearch').value = '';
   if ($('taskStatusFilter')) $('taskStatusFilter').value = '';
@@ -3193,14 +3184,14 @@ function resetTaskFilters(){
   if ($('taskDateFrom')) $('taskDateFrom').value = '';
   if ($('taskDateTo')) $('taskDateTo').value = '';
   taskPage = 1;
-  renderTasks();
+  requestPage();
 }
-function toggleTaskSort(){ taskSortDesc = !taskSortDesc; taskPage = 1; renderTasks(); }
-function goTaskPage(p){ taskPage = Math.max(1, p); renderTasks(); }
+function toggleTaskSort(){ taskSortDesc = !taskSortDesc; taskPage = 1; requestPage(); }
+function goTaskPage(p){ taskPage = Math.max(1, p); requestPage(); }
 function onTaskPageSizeChange(){
   taskPageSize = Number($('taskPageSize')?.value) || 20;
   taskPage = 1;
-  renderTasks();
+  requestPage();
 }
 
 async function delTask(id){
@@ -3216,7 +3207,6 @@ async function clearTasks(){
 }
 
 /* ================= 媒体库 ================= */
-let _allMedia = [];
 let _selectedMedia = new Set();
 let _mediaKind = '';
 let _mediaPage = 1;
@@ -3243,7 +3233,7 @@ $('mediaDialog').addEventListener('click', e => {
 });
 
 function openMediaPreview(name){
-  const media = _allMedia.find(m => m.name === name);
+  const media = mediaByName.get(name);
   if (!media) return;
   releaseMediaPlayer();
   $('mediaPreviewTitle').textContent = name;
@@ -3276,108 +3266,69 @@ $('mediaGrid').addEventListener('click', e => {
 function filterMedia(){
   _mediaPage = 1;
   _selectedMedia.clear();
-  renderMedia();
+  requestPage();
 }
 function resetMedia(){
   $('mediaSearch').value = '';
   $('mediaDay').value = '';
+  $('favoritesOnly').checked = false;
   setMediaKind('');
 }
 function getFilteredMedia(){
-  const query = $('mediaSearch').value.toLowerCase().trim();
-  const date = $('mediaDay').value;
-  return _allMedia.filter(m=>{
-    if (_mediaKind && m.kind !== _mediaKind) return false;
-    if (date && day(m.mtime) !== date) return false;
-    const task = tasksByFile.get(m.name);
-    return [m.name, task?.prompt, task?.id].join(' ').toLowerCase().includes(query);
-  });
+  return (library?.mediaPage.names || []).map(name=>mediaByName.get(name)).filter(Boolean);
 }
-// Stored ZIP entries keep already compressed videos intact and require one browser download.
-const zipCrcTable = Uint32Array.from({length:256}, (_, index)=>{
-  let value = index;
-  for (let bit=0;bit<8;bit++) value = (value>>>1) ^ ((value&1) ? 0xedb88320 : 0);
-  return value;
-});
-async function zipEntry(blob, media, offset){
-  const name = new TextEncoder().encode(media.name);
-  let crc = 0xffffffff;
-  for (let start=0;start<blob.size;start+=1048576){
-    const chunk = new Uint8Array(await blob.slice(start,start+1048576).arrayBuffer());
-    for (const byte of chunk) crc = zipCrcTable[(crc^byte)&255] ^ (crc>>>8);
-  }
-  const time = new Date((media.mtime+28800)*1000);
-  const local = new DataView(new ArrayBuffer(30));
-  local.setUint32(0,0x04034b50,true);
-  local.setUint16(4,20,true);
-  local.setUint16(6,0x800,true);
-  local.setUint16(10,(time.getUTCHours()<<11) | (time.getUTCMinutes()<<5) | (time.getUTCSeconds()>>1),true);
-  local.setUint16(12,((time.getUTCFullYear()-1980)<<9) | ((time.getUTCMonth()+1)<<5) | time.getUTCDate(),true);
-  local.setUint32(14,~crc,true);
-  local.setUint32(18,blob.size,true);
-  local.setUint32(22,blob.size,true);
-  local.setUint16(26,name.length,true);
-  const central = new DataView(new ArrayBuffer(46));
-  central.setUint32(0,0x02014b50,true);
-  central.setUint16(4,20,true);
-  new Uint8Array(central.buffer,6,26).set(new Uint8Array(local.buffer,4));
-  central.setUint32(42,offset,true);
-  return {body:new Blob([local,name,blob]), index:new Blob([central,name])};
-}
-function saveArchive(entries,offset){
-  const directory = new Blob(entries.map(entry=>entry.index));
-  const end = new DataView(new ArrayBuffer(22));
-  end.setUint32(0,0x06054b50,true);
-  end.setUint16(8,entries.length,true);
-  end.setUint16(10,entries.length,true);
-  end.setUint32(12,directory.size,true);
-  end.setUint32(16,offset,true);
-  const file = new Blob([...entries.map(entry=>entry.body),directory,end],{type:'application/zip'});
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(file);
-  link.download = 'muse-'+Date.now()+'.zip';
-  link.click();
-  setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+async function toggleFavorite(button){
+  const name = button.closest('.tile').dataset.name;
+  const media = mediaByName.get(name);
+  if (!media || button.disabled) return;
+  if (media.favorite && !confirm('取消收藏后将按原文件日期参与自动清理，确定继续？')) return;
+  button.disabled = true;
+  try {
+    const result = await api('/admin/media/favorite',{method:'POST',body:JSON.stringify({name,favorite:!media.favorite})});
+    toast(result.favorite?'已收藏，自动清理将跳过此文件':'已取消收藏','ok');
+    await loadTasks();
+  } catch (e){ toast('收藏更新失败 · '+safeError(e.message),'bad'); }
+  finally { button.disabled = false; }
 }
 async function downloadSelectedMedia(){
   const names = [..._selectedMedia];
+  if (!names.length) return;
   const button = $('downloadSelected');
-  button.disabled = true;
   const report = $('downloadReport');
-  report.replaceChildren();
-  const entries = [];
-  let offset = 0;
+  const filename = 'muse-'+Date.now()+'.zip';
+  button.disabled = true;
   try {
-    for (const name of names){
-      const row = document.createElement('div');
-      row.textContent = name+' · 正在读取…';
-      report.append(row);
-      try {
-        const media = mediaByName.get(name);
-        if (entries.length>=65535 || offset+media.bytes+1024>=2**32){
-          row.textContent = name+' · 超出 ZIP 容量，请分批选择';
-          continue;
-        }
-        const response = await fetch(media.url,{signal:AbortSignal.timeout(120000)});
-        if (!response.ok || response.headers.get('content-type')?.includes('text/html')) throw new Error();
-        const blob = await response.blob();
-        if (!blob.size || blob.size !== media.bytes) throw new Error();
-        const entry = await zipEntry(blob,media,offset);
-        entries.push(entry);
-        offset += entry.body.size;
-        row.textContent = name+' · 已加入 ZIP';
-      } catch {
-        row.textContent = name+' · 下载失败，请检查文件后重试';
-      }
+    const handle = window.showSaveFilePicker && $('streamToDisk').checked ? await window.showSaveFilePicker({suggestedName:filename,
+      types:[{description:'ZIP 压缩包',accept:{'application/zip':['.zip']}}]}) : null;
+    report.textContent = '正在打包 '+names.length+' 个文件…';
+    const headers = {'Content-Type':'application/json'};
+    if (KEY) headers.Authorization = 'Bearer '+KEY;
+    const response = await fetch('/admin/media/archive',{method:'POST',headers,body:JSON.stringify({names})});
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('application/zip')){
+      throw new Error('文件不可用或登录已过期，请刷新后重新选择');
     }
-    if (entries.length) saveArchive(entries,offset);
-  } catch {
-    report.append('打包失败，请分批选择');
-  } finally {
-    button.disabled = false;
-  }
+    if (handle){
+      const writable = await handle.createWritable();
+      let received = 0;
+      const progress = new TransformStream({transform(chunk,controller){
+        received += chunk.byteLength;
+        report.textContent = '正在写入 ZIP · '+fmtBytes(received);
+        controller.enqueue(chunk);
+      }});
+      await response.body.pipeThrough(progress).pipeTo(writable);
+      report.textContent = '已保存 '+names.length+' 个文件 · '+fmtBytes(received);
+    } else {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = filename;
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+      report.textContent = '已交给浏览器保存 · '+names.length+' 个文件';
+    }
+  } catch (e){
+    report.textContent = e.name==='AbortError' ? '已取消下载' : '下载失败 · '+safeError(e.message);
+  } finally {button.disabled = false;}
 }
-
 function updateMediaSelectionUI(){
   const count = _selectedMedia.size;
   const list = getFilteredMedia();
@@ -3387,6 +3338,7 @@ function updateMediaSelectionUI(){
   const countEl = $('selMediaCount');
 
   $('downloadSelected').hidden = !count;
+  $('streamOption').hidden = !count || !window.showSaveFilePicker;
   $('downloadSelected').textContent = '下载选中 ('+count+')';
   if (countEl) countEl.textContent = count;
   if (btnDel) {
@@ -3398,8 +3350,8 @@ function updateMediaSelectionUI(){
   if (btnSelAll) {
     btnSelAll.classList.toggle('is-active', allSelected);
     const tip = allSelected
-      ? (LANG === 'en' ? 'Deselect all' : '取消全选')
-      : (LANG === 'en' ? 'Select all' : '全选');
+      ? (LANG === 'en' ? 'Deselect page' : '取消本页全选')
+      : (LANG === 'en' ? 'Select page' : '全选本页');
     btnSelAll.title = tip;
     btnSelAll.setAttribute('aria-label', tip);
   }
@@ -3442,27 +3394,25 @@ function setMediaKind(kind){
   document.querySelectorAll('.media-seg .seg-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.mkind === kind);
   });
-  renderMedia();
+  requestPage();
 }
 
-function goMediaPage(p){ _mediaPage = Math.max(1, p); renderMedia(); }
+function goMediaPage(p){ _mediaPage = Math.max(1, p); requestPage(); }
 function onMediaPageSizeChange(){
   _mediaPageSize = Number($('mediaPageSize')?.value) || 24;
   _mediaPage = 1;
-  renderMedia();
+  requestPage();
 }
 
 function renderMedia(){
   const list = getFilteredMedia();
-  const total = list.length;
+  const total = library?.mediaPage.total || 0;
   const pages = Math.max(1, Math.ceil(total / _mediaPageSize));
-  if (_mediaPage > pages) _mediaPage = pages;
-  const start = (_mediaPage - 1) * _mediaPageSize;
-  const slice = list.slice(start, start + _mediaPageSize);
+  const slice = list;
 
   if ($('mediaPagerInfo')){
-    $('mediaPagerInfo').textContent = _mediaKind
-      ? (LANG === 'en' ? `Showing ${total} of ${_allMedia.length} files` : `筛选出 ${total} / ${_allMedia.length} 个文件`)
+    $('mediaPagerInfo').textContent = total !== library?.mediaCount
+      ? (LANG === 'en' ? `Showing ${total} of ${library?.mediaCount || 0} files` : `筛选出 ${total} / ${library?.mediaCount || 0} 个文件`)
       : (LANG === 'en' ? `${total} files total` : `共 ${total} 个文件`);
   }
 
@@ -3480,7 +3430,7 @@ function renderMedia(){
     $('mediaPagerBtns').innerHTML = btns.join('');
   }
 
-  if (!_allMedia.length){
+  if (!library?.mediaCount){
     $('mediaGrid').innerHTML = '<div class="empty">还没有生成任何媒体文件</div>';
     updateMediaSelectionUI();
     return;
@@ -3512,7 +3462,8 @@ function renderMedia(){
         <div class="nm" title="${esc(m.name)}">${esc(m.name)}</div>
         <div style="margin-top:3px">${fmtBytes(m.bytes)} · ${fmtTime(m.mtime)}</div>
         <div class="clamp" data-no-i18n>${esc(task?.prompt || '未关联任务')}</div>
-        <div>${cleanupTime(m)}</div>
+        <div>${m.favorite ? '长期保留 · 跳过自动清理' : cleanupTime(m)}</div>
+        <button class="ghost mini favorite" aria-pressed="${m.favorite}" onclick="toggleFavorite(this)">${m.favorite?'★ 已收藏':'☆ 收藏'}</button>
         <div class="ac">
           <button class="ghost mini" data-copy-url="${esc(m.url)}">复制链接</button>
           ${task ? `<button class="ghost mini" data-id="${esc(task.id)}" data-detail>详情</button>` : ''}
@@ -3544,7 +3495,7 @@ async function delSingleMedia(name){
       _selectedMedia.delete(name);
       loadMedia();
     } else {
-      toast('文件不存在或已被删除', 'warn');
+      toast(r.errors?.length?'请先取消收藏':'文件不存在或已被删除', 'warn');
       loadMedia();
     }
   }catch(e){
@@ -3566,7 +3517,7 @@ async function delSelectedMedia(){
       method: 'POST',
       body: JSON.stringify({ names })
     });
-    toast(`已成功删除 ${r.removed || 0} 个文件`, 'ok');
+    toast(`已删除 ${r.removed || 0} 个文件`+(r.errors?.length?' · '+r.errors.length+' 项未删除，请检查收藏状态':''),r.errors?.length?'warn':'ok');
     _selectedMedia.clear();
     loadMedia();
   }catch(e){
@@ -3578,11 +3529,8 @@ async function delSelectedMedia(){
 
 function loadMedia(){return loadTasks();}
 function syncMediaSelection(){
-  for (const name of _selectedMedia){
-    if (!mediaByName.has(name)) _selectedMedia.delete(name);
-  }
-  $('mediaCount').textContent = _allMedia.length;
-  $('sMedia').textContent = _allMedia.length;
+  $('mediaCount').textContent = library.mediaCount;
+  $('sMedia').textContent = library.mediaCount;
 }
 
 const creators = {image:'img', video:'vid'};
@@ -3621,6 +3569,36 @@ function fillDraft(kind, data){
   if (kind === 'video') $('vidDur').value = data.duration ?? 5;
   updateDraft(kind);
 }
+function notificationLabel(){
+  const button = $('notifyTasks');
+  button.hidden = !('Notification' in window);
+  if (button.hidden) return;
+  const enabled = readStudio('notify') && Notification.permission==='granted';
+  button.textContent = Notification.permission==='denied'?'系统通知已被浏览器阻止':enabled?'关闭系统通知':'开启系统通知';
+  button.title = '在浏览器网站设置中允许通知，保持控制台打开即可接收任务结果';
+  button.setAttribute('aria-pressed',String(!!enabled));
+}
+async function toggleNotifications(){
+  if (readStudio('notify') && Notification.permission==='granted') saveStudio('notify',false);
+  else {
+    const permission = await Notification.requestPermission();
+    saveStudio('notify',permission==='granted');
+    if (permission!=='granted') toast('可在浏览器的网站设置中允许通知','warn');
+  }
+  notificationLabel();
+}
+function notifyResult(state,task){
+  if (!state.tracking || state.done) return;
+  state.tracking = false;
+  const failed = _normTaskStatus(task.status)==='failed';
+  const message = failed?'任务失败，请查看详情':'任务已完成，可预览或下载';
+  toast(message,failed?'warn':'ok');
+  if (!readStudio('notify') || typeof Notification==='undefined' || Notification.permission!=='granted') return;
+  try {
+    const notice = new Notification('Muse2API · '+(state.kind==='video'?'视频':'图片'),{body:message,tag:task.id});
+    notice.onclick = ()=>{window.focus();showTasks('',task.id);notice.close();};
+  } catch {toast('此浏览器仅支持页面内提醒','warn');}
+}
 function initCreators(){
   for (const [kind,key] of Object.entries(creators)){
     fillDraft(kind, readStudio('draft.'+kind) || {});
@@ -3643,7 +3621,16 @@ function unlockCreation(kind){
   $(creators[kind]+'Btn').disabled = false;
   $(creators[kind]+'Res').hidden = true;
 }
-async function submitCreation(kind){
+function submitCreation(kind){
+  if (typeof navigator !== 'undefined' && navigator.locks){
+    return navigator.locks.request('studio.submit.'+kind,{ifAvailable:true},lock=>{
+      if (!lock) return toast('其他页面正在提交，请稍候','warn');
+      return submitOnce(kind);
+    });
+  }
+  return submitOnce(kind);
+}
+async function submitOnce(kind){
   const key = creators[kind];
   const btn = $(key+'Btn');
   if (btn.disabled) return;
@@ -3655,6 +3642,15 @@ async function submitCreation(kind){
     data.duration = Number(data.duration);
   } else data.timeout = 600;
   if (!data.size) return toast('请选择画幅','warn');
+  const lastSaved = readStudio('last.'+kind);
+  if (lastSaved?.unknown) return creationUnknown(kind);
+  if (lastSaved?.id && watches.get(kind)?.id !== lastSaved.id){
+    toast('发现其他页面提交的任务，正在查询','warn');
+    return watchCreation(kind,lastSaved);
+  }
+  const recent = allTasks.find(t=>t.kind===kind && t.prompt?.trim()===data.prompt &&
+    (['processing','queued','running','pending'].includes(t.status) || Date.now()/1000-t.created_at<300));
+  if (recent && !confirm('近期已有相同提示词的任务，仍要再次生成吗？')) return;
   watches.delete(kind);
   btn.disabled = true;
   const box = $(key+'Res');
@@ -3675,11 +3671,11 @@ async function submitCreation(kind){
   const last = {id:task.id, size:data.size, duration:data.duration};
   saveStudio('last.'+kind,last);
   saveStudio('params.'+task.id,last);
-  watchCreation(kind,last);
+  watchCreation(kind,last,true);
 }
-function watchCreation(kind,last){
+function watchCreation(kind,last,tracking=false){
   clearTimeout(watches.get(kind)?.timer);
-  const state = {kind, id:last.id, failures:0};
+  const state = {kind, id:last.id, tracking, failures:0};
   watches.set(kind,state);
   $(creators[kind]+'Btn').disabled = true;
   checkCreation(kind);
@@ -3707,16 +3703,15 @@ async function checkCreation(kind){
   try {
     const task = await api(creationPaths[kind]+'/'+encodeURIComponent(state.id), {signal:AbortSignal.timeout(16000)});
     if (task?.id !== state.id || !task.status) throw new Error();
+    if (watches.get(kind) !== state) return;
     state.task = task;
     state.failures = 0;
-    state.done = ['succeeded','failed'].includes(_normTaskStatus(task.status));
+    const done = ['succeeded','failed'].includes(_normTaskStatus(task.status));
+    if (done && state.tracking) notifyResult(state,task);
+    state.tracking = !done;
+    state.done = done;
     mergeTask(task);
-    if (state.done){
-      const pending = loadTasks();
-      if (pending && task.result?.filename && !mediaByName.has(task.result.filename)){
-        pending.then(()=>{if (!mediaByName.has(task.result.filename)) loadTasks();});
-      }
-    }
+    if (done) loadTasks();
   } catch (e){
     if ([401,403,404].includes(e.status)){
       state.stopped = e.status === 404 ? '任务记录已移除' : '无权查看，请核对登录状态';
@@ -3726,6 +3721,7 @@ async function checkCreation(kind){
     }
   } finally {
     state.busy = false;
+    if (watches.get(kind) !== state) return;
     state.next = Date.now()+delay;
     $(creators[kind]+'Btn').disabled = !(state.done || state.stopped);
     if (!state.done && !state.stopped) state.timer = setTimeout(() => checkCreation(kind), delay);
@@ -3734,14 +3730,46 @@ async function checkCreation(kind){
 }
 
 let metrics;
-let keyStats;
-async function loadKeyStats(){
-  try {
-    const response = await fetch('/console/call-sources.json',{cache:'no-store',signal:AbortSignal.timeout(7000)});
-    if (!response.ok) throw new Error();
-    keyStats = await response.json();
-  } catch { keyStats = null; }
-  renderMetrics();
+let filteredCalls = [];
+function exportCalls(){
+  if (!filteredCalls.length) return toast('没有可导出的记录','warn');
+  const lines = ['日期,来源,接口,HTTP 状态,次数'];
+  for (const r of filteredCalls) lines.push([r.day,r.client,r.route,r.status,r.count].join(','));
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob(['\ufeff',lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));
+  link.download = 'muse-calls-'+Date.now()+'.csv';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+function diskPercent(d){return Math.ceil(100*d.used/(d.used+d.free || 1));}
+function renderResources(){
+  const data = metrics.resources;
+  if (!data) return;
+  const strip = $('healthStrip');
+  const system = diskPercent(metrics.system), storage = diskPercent(metrics.data);
+  const peak = Math.max(system,storage);
+  const stale = Date.now()/1000-metrics.asOf>180;
+  strip.hidden = false;
+  strip.className = 'ghost '+(peak>=90?'critical':peak>=80 || stale?'warning':'');
+  const warning = stale?'采样延迟':peak>=90?'磁盘空间紧张':peak>=80?'磁盘使用率偏高':'服务器监控';
+  strip.innerHTML = `<b>${warning}</b><span>CPU ${data.cpu}%</span><span>内存 ${data.ram}%</span><span>系统盘 ${system}%</span><span>数据盘 ${storage}%</span><span>${fmtTime(metrics.asOf).slice(11)} →</span>`;
+  const since = metrics.asOf - Number($('resourceRange').value)*3600;
+  const history = data.history.filter(row=>row[0]>=since);
+  const chart = (label,value,index,limit)=>{
+    const values = history.map(r=>r[index]);
+    const max = limit || Math.max(1,...values);
+    const min = index>=5 ? Math.min(...values) : 0;
+    const points = values.map((v,i)=>[i*300/Math.max(1,values.length-1),52-48*(v-min)/Math.max(1,max-min)]);
+    const line = points.map(([x,y],i)=> (i && history[i][0]-history[i-1][0]<620?'L':'M')+x.toFixed(1)+' '+y.toFixed(1)).join(' ');
+    return `<div class="resource"><span>${label}</span><strong>${value}</strong>${points.length>1 ? `<svg viewBox="0 0 300 56" preserveAspectRatio="none" aria-hidden="true"><path d="${line}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`:'<small>正在积累趋势样本</small>'}</div>`;
+  };
+  const hours = Math.floor(data.uptime/3600);
+  const interval = history.length ? fmtTime(history[0][0])+' 至 '+fmtTime(metrics.asOf) : '暂无样本';
+  $('resourceInfo').innerHTML = `<p class="subtle">北京时间 · ${interval} · 开机 ${Math.floor(hours/24)} 天 ${hours%24} 小时${stale?' · 采样延迟':''}</p>
+    <div class="resource-grid">${chart('CPU 使用率',data.cpu+'%',1,100)}${chart('内存使用率',data.ram+'%',2,100)}
+    ${chart('网络接收',fmtBytes(data.rx)+'/s',3)}${chart('网络发送',fmtBytes(data.tx)+'/s',4)}
+    ${chart('系统盘已用',(metrics.system.used/2**30).toFixed(1)+' GiB',5)}${chart('数据盘已用',(metrics.data.used/2**30).toFixed(1)+' GiB',6)}</div>
+    <p class="subtle">每分钟采样 · 每 5 分钟汇总 CPU 和内存均值、网络和磁盘峰值 · 共 ${history.length} 组</p>`;
 }
 async function loadMetrics(){
   if (!navButton('video-latency')) return;
@@ -3749,9 +3777,12 @@ async function loadMetrics(){
     const response = await fetch('/console/console-metrics.json',{cache:'no-store',signal:AbortSignal.timeout(7000)});
     if (!response.ok) throw new Error();
     metrics = await response.json();
+    if (activePage() !== 'storage') renderResources();
     for (const page of ['usage','calls','storage']) navButton(page).hidden = false;
     renderMetrics();
   } catch {
+    $('healthStrip').textContent = '服务器采样暂时不可用';
+    $('resourceInfo').replaceChildren();
     for (const id of ['usageSummary','storageInfo','callSummary']) $(id).textContent = '统计暂时不可用';
   }
 }
@@ -3765,19 +3796,27 @@ function cleanupTime(media){
 }
 function renderMetrics(){
   if (!metrics) return;
-  const calls = metrics.calls;
+  if (activePage()==='storage') renderResources();
+  const period = Number($('usageRange').value);
+  const first = day(metrics.asOf-86400*(period ? period-1 : 1));
+  const last = period ? day(metrics.asOf) : first;
+  const inRange = d=>d>=first && d<=last;
+  const calls = metrics.calls.filter(r=>inRange(r.day));
+  const daily = Object.entries(library?.daily || {}).filter(([d])=>inRange(d));
+  const taskCount = key=>daily.reduce((sum,[,values])=>sum+(values[key] || 0),0);
   const total = rows => rows.reduce((n,r)=>n+r.count,0);
   const rate = (n,d)=> d ? (100*n/d).toFixed(1)+'%' : '未知';
-  const success = allTasks.filter(t=>matchStatus(t,'succeeded'));
-  const failed = allTasks.filter(t=>matchStatus(t,'failed'));
-  const videos = [...latency.values()].filter(t=>t.status==='completed' && Number.isFinite(t.seconds));
-  const coverage = `北京时间 · ${calls.at(-1)?.day || '暂无调用'} 至 ${fmtTime(metrics.asOf)} · 当前日志最近 32 MiB 内的模型与任务接口`;
-  $('usageSummary').innerHTML = `<h3>任务 · 当前保留记录</h3><p>${allTasks.length} 条任务 · 成功 ${success.length} · 失败 ${failed.length} · 终态成功率 ${rate(success.length,success.length+failed.length)}</p>
+  const success = taskCount('succeeded');
+  const failed = taskCount('failed');
+  const videos = [...latency.values()].filter(t=>inRange(day(t.created)) && t.status==='completed' && Number.isFinite(t.seconds));
+  const coverage = `北京时间 · ${metrics.calls.at(-1)?.day || '暂无调用'} 至 ${fmtTime(metrics.asOf)} · 最多保留 30 天`;
+  $('usageSummary').innerHTML = `<h3>任务 · ${first} 至 ${last} · 按创建日期</h3><p>${taskCount('image')+taskCount('video')} 条任务 · 成功 ${success} · 失败 ${failed} · 终态成功率 ${rate(success,success+failed)}</p>
+    <p>图片 ${taskCount('image')} 条 · 视频 ${taskCount('video')} 条</p>
     <p>已测成片 ${secondsText(videos.reduce((n,r)=>n+r.seconds,0))} · ${videos.length} 条视频</p>
     <h3>HTTP 调用</h3><p>共 ${total(calls)} 次 · 其中任务查询 ${total(calls.filter(r=>r.route.endsWith('/{id}')))} 次 · HTTP 2xx 占比 ${rate(total(calls.filter(r=>r.status>=200 && r.status<300)),total(calls))}</p>
     <p class="subtle">${coverage}</p><button onclick="goTab('calls')">查看调用记录</button>`;
   const keyed = $('callScope').value === 'keys';
-  const items = keyed ? (keyStats?.rows || []) : calls;
+  const items = keyed ? (metrics.keyed || []) : metrics.calls;
   const select = $('callSource');
   const sources = [...new Set(items.map(r=>r.client || '未知'))].sort();
   if (select.dataset.keys !== JSON.stringify(sources)){
@@ -3787,8 +3826,9 @@ function renderMetrics(){
     select.dataset.keys = JSON.stringify(sources);
   }
   $('callHint').textContent = keyed ? '同一标识可由多个应用共用。' : '历史客户端按请求声明归类，无法确定具体应用。';
-  const range = keyed ? (keyStats ? '北京时间 · 从 '+fmtTime(keyStats.since)+' 起 · 最长保留 7 天，服务重启后重新计数' : '按标识统计暂时不可用') : coverage;
+  const range = keyed ? `北京时间 · ${items.at(-1)?.day || '暂无记录'} 至 ${fmtTime(metrics.asOf)} · 最多保留 30 天` : coverage;
   const rows = items.filter(r=>(!select.value || r.client===select.value) && (!$('callDay').value || r.day===$('callDay').value) && r.route.includes($('callRoute').value.trim()) && String(r.status).startsWith($('callStatus').value));
+  filteredCalls = rows;
   $('callSummary').textContent = range+' · 筛选结果 '+total(rows)+' 次';
   $('callBody').innerHTML = rows.map(r=>`<tr><td>${esc(r.day)}</td><td>${esc(r.client || '未知')}</td><td>${esc(r.route)}</td><td>${r.status}</td><td>${r.count}</td></tr>`).join('') || '<tr><td colspan="5">暂无符合条件的调用</td></tr>';
   const gib = bytes => (bytes / 2**30).toFixed(1)+' GiB';
@@ -3796,14 +3836,15 @@ function renderMetrics(){
     const available = `<strong>剩余可用 ${gib(d.free)}</strong> · 总容量 ${gib(d.total)}`;
     if (!Number.isFinite(d.used)) return `<h3>${label}</h3><p>${available}</p>`;
     const reserved = Math.max(0,d.total-d.used-d.free);
-    const percent = Math.ceil(100*d.used/(d.used+d.free || 1));
+    const percent = diskPercent(d);
     return `<h3>${label} · 已用 ${percent}%</h3>
-      <progress aria-label="${label}使用率" value="${percent}" max="100" style="width:100%;height:12px;accent-color:var(--accent)"></progress>
+      <progress aria-label="${label}使用率" value="${percent}" max="100" style="width:100%;height:12px;accent-color:${percent>=90?'var(--bad)':percent>=80?'var(--warn)':'var(--accent)'}"></progress>
       <p>已用 ${gib(d.used)} · ${available}${reserved ? ' · 文件系统预留 '+gib(reserved) : ''}</p>`;
   }
   const cleanup = metrics.cleanup;
   $('storageInfo').innerHTML = `${disk('系统盘',metrics.system)}${disk('数据盘',metrics.data)}
-    <h3>媒体占用</h3><p>${mediaReady ? fmtBytes(_allMedia.reduce((n,m)=>n+m.bytes,0))+' · '+_allMedia.length+' 个文件' : '未知'}</p>
+    <h3>媒体占用</h3><p>${mediaReady ? fmtBytes(library.mediaBytes)+' · '+library.mediaCount+' 个文件' : '未知'}</p>
+    <h3>相关目录占用（磁盘分配空间）</h3><div class="size-grid">${Object.entries(metrics.sizes || {}).map(([name,bytes])=>`<div>${esc(name)} <b>${fmtBytes(bytes)}</b></div>`).join('')}</div>
     <h3>自动清理</h3><p>${cleanup?`每 3 天清理一次，保留最近 72 小时的生成文件。上次执行 ${cleanup.last}，下次预计 ${fmtTime(cleanup.next)}。`:'清理时间未知'}</p>
     <p class="subtle">北京时间 · 更新于 ${fmtTime(metrics.asOf)}</p><button onclick="goTab('media')">查看媒体库</button>`;
 }
@@ -3812,7 +3853,7 @@ let latency = new Map();
 let mediaReady = false;
 let mediaError = '';
 let taskError = '';
-let loadingTasks;
+let libraryRequest;
 let mediaByName = new Map();
 let tasksByFile = new Map();
 const boardPath = '/console/video-latency';
@@ -3824,7 +3865,8 @@ function onStudioPage(button){
   if (location.hash !== '#'+page) history.replaceState(null,'','#'+page);
   button.scrollIntoView({block:'nearest',inline:'nearest'});
   window.scrollTo(0,0);
-  if (page === 'calls') loadKeyStats();
+  if (['calls','storage','usage'].includes(page)) loadMetrics();
+  if (page === 'pool') loadPool();
   if (page === 'media' && mediaReady) renderMedia();
   if (['home','media','tasks','usage'].includes(page)) loadTasks();
 }
@@ -3838,6 +3880,7 @@ function restorePage(){
 }
 function startStudio(){
   initCreators();
+  notificationLabel();
   document.querySelectorAll('#tab-docs .s').forEach(el=>{
     el.textContent = el.textContent.replaceAll('BASE/v1',location.origin+'/v1');
   });
@@ -3856,7 +3899,7 @@ function startStudio(){
     if (['calls','usage','storage'].includes(target) || new URLSearchParams(location.search).has('tab')) stats.then(restorePage);
     else restorePage();
     loadTasks();
-    setInterval(()=>{ if (!document.hidden) loadMetrics(); },120000);
+    setInterval(()=>{ if (!document.hidden) loadMetrics(); },60000);
   });
 }
 function loadProblem(e){
@@ -3947,6 +3990,23 @@ function taskRow(task){
     <button class="ghost mini" data-detail>详情</button><button class="ghost mini" data-reuse>带回创作</button></div></article>`;
 }
 function findTask(id){return allTasks.find(t=>t.id===id) || [...watches.values()].find(w=>w.id===id)?.task;}
+function taskTimeline(task){
+  const status = _normTaskStatus(task.status);
+  const events = [['已提交',task.created_at],['开始处理',task.started_at],['写入文件',latency.get(task.id)?.saved]];
+  if (status==='succeeded' || status==='failed'){
+    const end = task.completed_at || task.video_completed_at;
+    events.push([end ? (status==='failed'?'失败':'已完成') : '最后更新',end || task.updated_at]);
+  }
+  return '<ol class="timeline">'+events.filter(([,ts])=>ts>0).sort((a,b)=>a[1]-b[1]).map(([name,ts])=>
+    `<li>${name}<time>${fmtTime(ts)}</time></li>`).join('')+'</ol>';
+}
+function failureKind(message){
+  if (/timed?\s*out|超时/i.test(message)) return '处理超时';
+  if (/network|connection|网络|连接/i.test(message)) return '网络异常';
+  if (/参数|invalid|422/i.test(message)) return '参数异常';
+  if (/服务|HTTP 5\d\d/i.test(message)) return '服务异常';
+  return '生成失败';
+}
 function taskDetails(task){
   const view = {id:task.id,kind:task.kind,status:task.status,prompt:task.prompt,...params(task),created_at:task.created_at,
     queue_elapsed:task.queue_elapsed,elapsed:task.elapsed,total_elapsed:task.total_elapsed,filename:fileOf(task),progress:task.progress};
@@ -3957,7 +4017,8 @@ function taskDetails(task){
     <p>画幅 ${esc(view.automatic ? '未指定' : view.size || '未知')} ${task.kind==='video'?` · 生成时长 ${secondsText(view.duration)}</p><p id="videoDimensions">成片 ${secondsText(actual)}`:''}</p>
     <p>排队 ${secondsText(task.queue_elapsed)} · 处理 ${secondsText(task.elapsed)} · 总耗时 ${secondsText(task.total_elapsed)}</p>
     ${task.progress===40?'<p>40% 为处理阶段标记</p>':''}
-    ${error?`<p class="problem">${esc(error)}</p>`:''}
+    ${taskTimeline(task)}
+    ${_normTaskStatus(task.status)==='failed'?`<p class="problem">${failureKind(error)} · ${esc(error || '暂无错误详情')}</p>`:''}
     <details><summary>任务 JSON（业务字段）</summary><pre data-no-i18n>${esc(JSON.stringify(view,null,2))}</pre></details>
     <div class="actions"><button data-reuse>带回创作</button><button class="ghost" data-recheck>重新查询状态</button><button class="danger" data-remove>删除记录</button></div></div>`;
   $('taskDialog').showModal();
@@ -4014,19 +4075,20 @@ function metric(label,value,action){
 }
 function renderHome(){
   const running = allTasks.filter(t=>matchStatus(t,'active'));
-  const count = filter => allTasks.filter(t=>matchStatus(t,filter)).length;
-  $('navRunning').hidden = !running.length;
-  $('navRunning').textContent = running.length;
+  const count = filter => library?.counts[filter] || 0;
+  const activeCount = library?.running || 0;
+  $('navRunning').hidden = !activeCount;
+  $('navRunning').textContent = activeCount;
   const videos = [...latency.values()].filter(t=>t.status==='completed' && Number.isFinite(t.total));
   const average = videos.length ? secondsText(videos.reduce((sum,v)=>sum+v.total,0)/videos.length) : '未知';
-  const stats = [metric('进行中',running.length,"showTasks('active')"),metric('今日完成',count('today'),"showTasks('today')"),metric('失败待处理',count('failed'),"showTasks('failed')")];
+  const stats = [metric('进行中',activeCount,"showTasks('active')"),metric('今日完成',count('today'),"showTasks('today')"),metric('失败待处理',count('failed'),"showTasks('failed')")];
   if (navButton('video-latency')) stats.push(metric('视频平均耗时 · '+videos.length+' 条',average,"goTab('video-latency')"));
   $('homeMetrics').innerHTML = taskError && !allTasks.length ? taskError : stats.join('');
-  const since = allTasks.length ? day(Math.min(...allTasks.map(t=>t.created_at)))+' 至今' : '暂无任务';
-  $('coverage').textContent = taskError ? (allTasks.length ? '查询暂时中断 · 显示上次结果' : '') : '北京时间 · '+since+' · '+allTasks.length+' 条任务 · 今日按完成日期统计';
-  $('activeArea').hidden = !running.length;
+  const since = library?.since ? day(library.since)+' 至今' : '暂无任务';
+  $('coverage').textContent = taskError ? (allTasks.length ? '查询暂时中断 · 显示上次结果' : '') : '北京时间 · '+since+' · '+count('total')+' 条任务 · 今日按完成日期统计';
+  $('activeArea').hidden = !activeCount;
   $('activeList').innerHTML = running.slice(0,3).map(taskRow).join('');
-  $('recent').innerHTML = mediaError || _allMedia.slice(0,6).map(m=>{
+  $('recent').innerHTML = mediaError || (library?.recent || []).map(name=>mediaByName.get(name)).filter(Boolean).map(m=>{
     const task = tasksByFile.get(m.name);
     return `<article class="work">${previewImage(m)}<div class="caption">
       <strong class="clamp" data-no-i18n>${esc(task?.prompt || m.name)}</strong>
@@ -4041,7 +4103,7 @@ function mergeTask(task){
 }
 function renderStudio(){
   tasksByFile = new Map(allTasks.map(t=>[fileOf(t),t]));
-  $('taskCount').textContent = allTasks.length;
+  $('taskCount').textContent = library?.counts.total || 0;
   updateTaskStats(allTasks);
   const focused = document.activeElement;
   const owner = focused.closest('[data-id],[data-name]');
@@ -4057,41 +4119,57 @@ function renderStudio(){
     row?.querySelectorAll('a,button,input')[index]?.focus({preventScroll:true});
   }
 }
-async function refreshStudio(){
-  const options = () => ({signal:AbortSignal.timeout(16000),cache:'no-store'});
-  const [tasks,media,board] = await Promise.allSettled([
-    api('/admin/tasks?limit=10000',options()),api('/admin/media',options()),
-    navButton('video-latency') ? fetch(boardPath+'/summary.json',options()).then(r=>r.json()) : null
+async function loadTasks(){
+  libraryRequest?.abort();
+  const controller = new AbortController();
+  libraryRequest = controller;
+  const query = new URLSearchParams({page:taskPage,limit:taskPageSize,asc:taskSortDesc?'0':'1',
+    q:$('taskSearch').value,status:$('taskStatusFilter').value,kind:$('taskKindFilter').value,
+    start:$('taskDateFrom').value,end:$('taskDateTo').value,mp:_mediaPage,ml:_mediaPageSize,
+    search:$('mediaSearch').value,date:$('mediaDay').value,type:_mediaKind,
+    favorite:$('favoritesOnly').checked?'1':'0',watch:[...watches.values()].map(w=>w.id).join(',')});
+  const timer = setTimeout(()=>controller.abort(),16000);
+  const options = {signal:controller.signal,cache:'no-store'};
+  const [snapshot,board] = await Promise.allSettled([
+    api('/admin/library?'+query,options),
+    navButton('video-latency') ? fetch(boardPath+'/summary.json',options).then(r=>r.json()) : null
   ]);
-  taskError = Array.isArray(tasks.value?.tasks) ? '' : loadProblem(tasks.reason || {});
-  const denied = [401,403].includes(tasks.reason?.status);
-  const records = taskError ? (denied ? [] : allTasks) : tasks.value.tasks;
+  clearTimeout(timer);
+  if (libraryRequest !== controller) return;
+  libraryRequest = null;
+  if (!snapshot.value?.taskPage){
+    taskError = mediaError = loadProblem(snapshot.reason || {});
+    if ([401,403].includes(snapshot.reason?.status)){
+      library = null;
+      mediaByName.clear();
+      allTasks = [];
+    }
+    mediaReady = false;
+    $('mediaGrid').textContent = mediaError;
+    renderStudio();
+    return;
+  }
+  library = snapshot.value;
+  taskError = mediaError = '';
+  mediaReady = true;
+  taskPage = library.taskPage.page;
+  _mediaPage = library.mediaPage.page;
+  allTasks = library.tasks;
+  mediaByName = new Map(library.media.map(m=>[m.name,m]));
+  if (board.value?.rows) latency = new Map(board.value.rows.map(r=>[r.id,r]));
   for (const state of watches.values()){
-    const record = records.find(t=>t.id===state.id);
-    if (state.task && record && state.done && matchStatus(record,'active')) Object.assign(record,state.task);
-    if (!record || state.done || state.busy || matchStatus(record,'active')) continue;
-    if (!['succeeded','failed'].includes(_normTaskStatus(record.status))) continue;
+    const record = allTasks.find(t=>t.id===state.id);
+    if (!record || state.done || state.busy || !['succeeded','failed'].includes(_normTaskStatus(record.status))) continue;
     clearTimeout(state.timer);
+    notifyResult(state,record);
     state.done = true;
     state.task = record;
     state.failures = 0;
     state.stopped = '';
     $(creators[state.kind]+'Btn').disabled = false;
   }
-  allTasks = [...new Map(records.map(t=>[t.id,t])).values()];
-  mediaReady = Array.isArray(media.value?.media);
-  mediaError = mediaReady ? '' : loadProblem(media.reason || {});
-  if (mediaReady) _allMedia = media.value.media;
-  else if ([401,403].includes(media.reason?.status)) _allMedia = [];
-  mediaByName = new Map(_allMedia.map(m=>[m.name,m]));
-  latency = new Map((board.value?.rows || []).map(r=>[r.id,r]));
-  if (mediaReady) syncMediaSelection();
-  else $('mediaGrid').textContent = mediaError;
+  syncMediaSelection();
   renderStudio();
-}
-function loadTasks(){
-  if (!loadingTasks) loadingTasks = refreshStudio().finally(()=>{loadingTasks=null;});
-  return loadingTasks;
 }
 
 /* ================= 官方仓库实时更新检测、弹窗通知与一键升级 ================= */
@@ -4253,11 +4331,13 @@ function refreshAll(){ loadStatus(); loadPool(); loadApikey(); loadRepoStatus(fa
 refreshAll();
 startStudio();
 setInterval(() => {
-  loadStatus(); loadPool();
-  if (['home','tasks','media','usage'].includes(activePage()) && !document.hidden) loadTasks();
+  if (document.hidden) return;
+  loadStatus();
+  if (activePage()==='pool') loadPool();
+  if (['home','tasks','media','usage'].includes(activePage())) loadTasks();
 }, 8000);
 setInterval(() => {
-  loadRepoStatus(false);
+  if (!document.hidden) loadRepoStatus(false);
 }, 60000);
 </script>
 </body>

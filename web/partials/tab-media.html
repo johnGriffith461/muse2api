@@ -30,6 +30,7 @@
           <button class="ghost mini icon-btn" id="btnSelectAllMedia" onclick="toggleSelectAllMedia()" title="全选" aria-label="全选">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
           </button>
+          <label class="favorites-filter" id="streamOption" hidden><input id="streamToDisk" type="checkbox" checked> 直接写入磁盘</label>
           <button class="mini" id="downloadSelected" onclick="downloadSelectedMedia()" hidden>下载选中</button>
           <button class="danger mini icon-btn sel-del-btn" id="btnDelSelectedMedia" onclick="delSelectedMedia()" title="删除选中" aria-label="删除选中" style="display:none">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
@@ -39,6 +40,7 @@
       </div>
 
       <div class="actions filters" oninput="filterMedia()">
+        <label class="favorites-filter"><input id="favoritesOnly" type="checkbox"> 只看收藏</label>
         <input id="mediaSearch" type="search" aria-label="搜索媒体" placeholder="提示词、任务 ID 或文件名">
         <input id="mediaDay" type="date" aria-label="文件日期（北京时间）">
         <button class="ghost mini" onclick="resetMedia()">重置</button>
@@ -51,6 +53,7 @@
         <div class="pager-ctrl">
           <div class="pager-btns" id="mediaPagerBtns"></div>
           <select id="mediaPageSize" class="filter-sel pager-size" onchange="onMediaPageSizeChange()" aria-label="每页数量">
+            <option value="3">3 个/页</option>
             <option value="12">12 个/页</option>
             <option value="24" selected>24 个/页</option>
             <option value="48">48 个/页</option>

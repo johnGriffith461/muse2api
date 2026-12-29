@@ -2,7 +2,7 @@ let latency = new Map();
 let mediaReady = false;
 let mediaError = '';
 let taskError = '';
-let loadingTasks;
+let libraryRequest;
 let mediaByName = new Map();
 let tasksByFile = new Map();
 const boardPath = '/console/video-latency';
@@ -14,7 +14,8 @@ function onStudioPage(button){
   if (location.hash !== '#'+page) history.replaceState(null,'','#'+page);
   button.scrollIntoView({block:'nearest',inline:'nearest'});
   window.scrollTo(0,0);
-  if (page === 'calls') loadKeyStats();
+  if (['calls','storage','usage'].includes(page)) loadMetrics();
+  if (page === 'pool') loadPool();
   if (page === 'media' && mediaReady) renderMedia();
   if (['home','media','tasks','usage'].includes(page)) loadTasks();
 }
@@ -28,6 +29,7 @@ function restorePage(){
 }
 function startStudio(){
   initCreators();
+  notificationLabel();
   document.querySelectorAll('#tab-docs .s').forEach(el=>{
     el.textContent = el.textContent.replaceAll('BASE/v1',location.origin+'/v1');
   });
@@ -46,7 +48,7 @@ function startStudio(){
     if (['calls','usage','storage'].includes(target) || new URLSearchParams(location.search).has('tab')) stats.then(restorePage);
     else restorePage();
     loadTasks();
-    setInterval(()=>{ if (!document.hidden) loadMetrics(); },120000);
+    setInterval(()=>{ if (!document.hidden) loadMetrics(); },60000);
   });
 }
 function loadProblem(e){
@@ -137,6 +139,23 @@ function taskRow(task){
     <button class="ghost mini" data-detail>详情</button><button class="ghost mini" data-reuse>带回创作</button></div></article>`;
 }
 function findTask(id){return allTasks.find(t=>t.id===id) || [...watches.values()].find(w=>w.id===id)?.task;}
+function taskTimeline(task){
+  const status = _normTaskStatus(task.status);
+  const events = [['已提交',task.created_at],['开始处理',task.started_at],['写入文件',latency.get(task.id)?.saved]];
+  if (status==='succeeded' || status==='failed'){
+    const end = task.completed_at || task.video_completed_at;
+    events.push([end ? (status==='failed'?'失败':'已完成') : '最后更新',end || task.updated_at]);
+  }
+  return '<ol class="timeline">'+events.filter(([,ts])=>ts>0).sort((a,b)=>a[1]-b[1]).map(([name,ts])=>
+    `<li>${name}<time>${fmtTime(ts)}</time></li>`).join('')+'</ol>';
+}
+function failureKind(message){
+  if (/timed?\s*out|超时/i.test(message)) return '处理超时';
+  if (/network|connection|网络|连接/i.test(message)) return '网络异常';
+  if (/参数|invalid|422/i.test(message)) return '参数异常';
+  if (/服务|HTTP 5\d\d/i.test(message)) return '服务异常';
+  return '生成失败';
+}
 function taskDetails(task){
   const view = {id:task.id,kind:task.kind,status:task.status,prompt:task.prompt,...params(task),created_at:task.created_at,
     queue_elapsed:task.queue_elapsed,elapsed:task.elapsed,total_elapsed:task.total_elapsed,filename:fileOf(task),progress:task.progress};
@@ -147,7 +166,8 @@ function taskDetails(task){
     <p>画幅 ${esc(view.automatic ? '未指定' : view.size || '未知')} ${task.kind==='video'?` · 生成时长 ${secondsText(view.duration)}</p><p id="videoDimensions">成片 ${secondsText(actual)}`:''}</p>
     <p>排队 ${secondsText(task.queue_elapsed)} · 处理 ${secondsText(task.elapsed)} · 总耗时 ${secondsText(task.total_elapsed)}</p>
     ${task.progress===40?'<p>40% 为处理阶段标记</p>':''}
-    ${error?`<p class="problem">${esc(error)}</p>`:''}
+    ${taskTimeline(task)}
+    ${_normTaskStatus(task.status)==='failed'?`<p class="problem">${failureKind(error)} · ${esc(error || '暂无错误详情')}</p>`:''}
     <details><summary>任务 JSON（业务字段）</summary><pre data-no-i18n>${esc(JSON.stringify(view,null,2))}</pre></details>
     <div class="actions"><button data-reuse>带回创作</button><button class="ghost" data-recheck>重新查询状态</button><button class="danger" data-remove>删除记录</button></div></div>`;
   $('taskDialog').showModal();
@@ -204,19 +224,20 @@ function metric(label,value,action){
 }
 function renderHome(){
   const running = allTasks.filter(t=>matchStatus(t,'active'));
-  const count = filter => allTasks.filter(t=>matchStatus(t,filter)).length;
-  $('navRunning').hidden = !running.length;
-  $('navRunning').textContent = running.length;
+  const count = filter => library?.counts[filter] || 0;
+  const activeCount = library?.running || 0;
+  $('navRunning').hidden = !activeCount;
+  $('navRunning').textContent = activeCount;
   const videos = [...latency.values()].filter(t=>t.status==='completed' && Number.isFinite(t.total));
   const average = videos.length ? secondsText(videos.reduce((sum,v)=>sum+v.total,0)/videos.length) : '未知';
-  const stats = [metric('进行中',running.length,"showTasks('active')"),metric('今日完成',count('today'),"showTasks('today')"),metric('失败待处理',count('failed'),"showTasks('failed')")];
+  const stats = [metric('进行中',activeCount,"showTasks('active')"),metric('今日完成',count('today'),"showTasks('today')"),metric('失败待处理',count('failed'),"showTasks('failed')")];
   if (navButton('video-latency')) stats.push(metric('视频平均耗时 · '+videos.length+' 条',average,"goTab('video-latency')"));
   $('homeMetrics').innerHTML = taskError && !allTasks.length ? taskError : stats.join('');
-  const since = allTasks.length ? day(Math.min(...allTasks.map(t=>t.created_at)))+' 至今' : '暂无任务';
-  $('coverage').textContent = taskError ? (allTasks.length ? '查询暂时中断 · 显示上次结果' : '') : '北京时间 · '+since+' · '+allTasks.length+' 条任务 · 今日按完成日期统计';
-  $('activeArea').hidden = !running.length;
+  const since = library?.since ? day(library.since)+' 至今' : '暂无任务';
+  $('coverage').textContent = taskError ? (allTasks.length ? '查询暂时中断 · 显示上次结果' : '') : '北京时间 · '+since+' · '+count('total')+' 条任务 · 今日按完成日期统计';
+  $('activeArea').hidden = !activeCount;
   $('activeList').innerHTML = running.slice(0,3).map(taskRow).join('');
-  $('recent').innerHTML = mediaError || _allMedia.slice(0,6).map(m=>{
+  $('recent').innerHTML = mediaError || (library?.recent || []).map(name=>mediaByName.get(name)).filter(Boolean).map(m=>{
     const task = tasksByFile.get(m.name);
     return `<article class="work">${previewImage(m)}<div class="caption">
       <strong class="clamp" data-no-i18n>${esc(task?.prompt || m.name)}</strong>
@@ -231,7 +252,7 @@ function mergeTask(task){
 }
 function renderStudio(){
   tasksByFile = new Map(allTasks.map(t=>[fileOf(t),t]));
-  $('taskCount').textContent = allTasks.length;
+  $('taskCount').textContent = library?.counts.total || 0;
   updateTaskStats(allTasks);
   const focused = document.activeElement;
   const owner = focused.closest('[data-id],[data-name]');
@@ -247,39 +268,55 @@ function renderStudio(){
     row?.querySelectorAll('a,button,input')[index]?.focus({preventScroll:true});
   }
 }
-async function refreshStudio(){
-  const options = () => ({signal:AbortSignal.timeout(16000),cache:'no-store'});
-  const [tasks,media,board] = await Promise.allSettled([
-    api('/admin/tasks?limit=10000',options()),api('/admin/media',options()),
-    navButton('video-latency') ? fetch(boardPath+'/summary.json',options()).then(r=>r.json()) : null
+async function loadTasks(){
+  libraryRequest?.abort();
+  const controller = new AbortController();
+  libraryRequest = controller;
+  const query = new URLSearchParams({page:taskPage,limit:taskPageSize,asc:taskSortDesc?'0':'1',
+    q:$('taskSearch').value,status:$('taskStatusFilter').value,kind:$('taskKindFilter').value,
+    start:$('taskDateFrom').value,end:$('taskDateTo').value,mp:_mediaPage,ml:_mediaPageSize,
+    search:$('mediaSearch').value,date:$('mediaDay').value,type:_mediaKind,
+    favorite:$('favoritesOnly').checked?'1':'0',watch:[...watches.values()].map(w=>w.id).join(',')});
+  const timer = setTimeout(()=>controller.abort(),16000);
+  const options = {signal:controller.signal,cache:'no-store'};
+  const [snapshot,board] = await Promise.allSettled([
+    api('/admin/library?'+query,options),
+    navButton('video-latency') ? fetch(boardPath+'/summary.json',options).then(r=>r.json()) : null
   ]);
-  taskError = Array.isArray(tasks.value?.tasks) ? '' : loadProblem(tasks.reason || {});
-  const denied = [401,403].includes(tasks.reason?.status);
-  const records = taskError ? (denied ? [] : allTasks) : tasks.value.tasks;
+  clearTimeout(timer);
+  if (libraryRequest !== controller) return;
+  libraryRequest = null;
+  if (!snapshot.value?.taskPage){
+    taskError = mediaError = loadProblem(snapshot.reason || {});
+    if ([401,403].includes(snapshot.reason?.status)){
+      library = null;
+      mediaByName.clear();
+      allTasks = [];
+    }
+    mediaReady = false;
+    $('mediaGrid').textContent = mediaError;
+    renderStudio();
+    return;
+  }
+  library = snapshot.value;
+  taskError = mediaError = '';
+  mediaReady = true;
+  taskPage = library.taskPage.page;
+  _mediaPage = library.mediaPage.page;
+  allTasks = library.tasks;
+  mediaByName = new Map(library.media.map(m=>[m.name,m]));
+  if (board.value?.rows) latency = new Map(board.value.rows.map(r=>[r.id,r]));
   for (const state of watches.values()){
-    const record = records.find(t=>t.id===state.id);
-    if (state.task && record && state.done && matchStatus(record,'active')) Object.assign(record,state.task);
-    if (!record || state.done || state.busy || matchStatus(record,'active')) continue;
-    if (!['succeeded','failed'].includes(_normTaskStatus(record.status))) continue;
+    const record = allTasks.find(t=>t.id===state.id);
+    if (!record || state.done || state.busy || !['succeeded','failed'].includes(_normTaskStatus(record.status))) continue;
     clearTimeout(state.timer);
+    notifyResult(state,record);
     state.done = true;
     state.task = record;
     state.failures = 0;
     state.stopped = '';
     $(creators[state.kind]+'Btn').disabled = false;
   }
-  allTasks = [...new Map(records.map(t=>[t.id,t])).values()];
-  mediaReady = Array.isArray(media.value?.media);
-  mediaError = mediaReady ? '' : loadProblem(media.reason || {});
-  if (mediaReady) _allMedia = media.value.media;
-  else if ([401,403].includes(media.reason?.status)) _allMedia = [];
-  mediaByName = new Map(_allMedia.map(m=>[m.name,m]));
-  latency = new Map((board.value?.rows || []).map(r=>[r.id,r]));
-  if (mediaReady) syncMediaSelection();
-  else $('mediaGrid').textContent = mediaError;
+  syncMediaSelection();
   renderStudio();
-}
-function loadTasks(){
-  if (!loadingTasks) loadingTasks = refreshStudio().finally(()=>{loadingTasks=null;});
-  return loadingTasks;
 }

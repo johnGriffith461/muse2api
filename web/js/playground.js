@@ -34,6 +34,36 @@ function fillDraft(kind, data){
   if (kind === 'video') $('vidDur').value = data.duration ?? 5;
   updateDraft(kind);
 }
+function notificationLabel(){
+  const button = $('notifyTasks');
+  button.hidden = !('Notification' in window);
+  if (button.hidden) return;
+  const enabled = readStudio('notify') && Notification.permission==='granted';
+  button.textContent = Notification.permission==='denied'?'系统通知已被浏览器阻止':enabled?'关闭系统通知':'开启系统通知';
+  button.title = '在浏览器网站设置中允许通知，保持控制台打开即可接收任务结果';
+  button.setAttribute('aria-pressed',String(!!enabled));
+}
+async function toggleNotifications(){
+  if (readStudio('notify') && Notification.permission==='granted') saveStudio('notify',false);
+  else {
+    const permission = await Notification.requestPermission();
+    saveStudio('notify',permission==='granted');
+    if (permission!=='granted') toast('可在浏览器的网站设置中允许通知','warn');
+  }
+  notificationLabel();
+}
+function notifyResult(state,task){
+  if (!state.tracking || state.done) return;
+  state.tracking = false;
+  const failed = _normTaskStatus(task.status)==='failed';
+  const message = failed?'任务失败，请查看详情':'任务已完成，可预览或下载';
+  toast(message,failed?'warn':'ok');
+  if (!readStudio('notify') || typeof Notification==='undefined' || Notification.permission!=='granted') return;
+  try {
+    const notice = new Notification('Muse2API · '+(state.kind==='video'?'视频':'图片'),{body:message,tag:task.id});
+    notice.onclick = ()=>{window.focus();showTasks('',task.id);notice.close();};
+  } catch {toast('此浏览器仅支持页面内提醒','warn');}
+}
 function initCreators(){
   for (const [kind,key] of Object.entries(creators)){
     fillDraft(kind, readStudio('draft.'+kind) || {});
@@ -56,7 +86,16 @@ function unlockCreation(kind){
   $(creators[kind]+'Btn').disabled = false;
   $(creators[kind]+'Res').hidden = true;
 }
-async function submitCreation(kind){
+function submitCreation(kind){
+  if (typeof navigator !== 'undefined' && navigator.locks){
+    return navigator.locks.request('studio.submit.'+kind,{ifAvailable:true},lock=>{
+      if (!lock) return toast('其他页面正在提交，请稍候','warn');
+      return submitOnce(kind);
+    });
+  }
+  return submitOnce(kind);
+}
+async function submitOnce(kind){
   const key = creators[kind];
   const btn = $(key+'Btn');
   if (btn.disabled) return;
@@ -68,6 +107,15 @@ async function submitCreation(kind){
     data.duration = Number(data.duration);
   } else data.timeout = 600;
   if (!data.size) return toast('请选择画幅','warn');
+  const lastSaved = readStudio('last.'+kind);
+  if (lastSaved?.unknown) return creationUnknown(kind);
+  if (lastSaved?.id && watches.get(kind)?.id !== lastSaved.id){
+    toast('发现其他页面提交的任务，正在查询','warn');
+    return watchCreation(kind,lastSaved);
+  }
+  const recent = allTasks.find(t=>t.kind===kind && t.prompt?.trim()===data.prompt &&
+    (['processing','queued','running','pending'].includes(t.status) || Date.now()/1000-t.created_at<300));
+  if (recent && !confirm('近期已有相同提示词的任务，仍要再次生成吗？')) return;
   watches.delete(kind);
   btn.disabled = true;
   const box = $(key+'Res');
@@ -88,11 +136,11 @@ async function submitCreation(kind){
   const last = {id:task.id, size:data.size, duration:data.duration};
   saveStudio('last.'+kind,last);
   saveStudio('params.'+task.id,last);
-  watchCreation(kind,last);
+  watchCreation(kind,last,true);
 }
-function watchCreation(kind,last){
+function watchCreation(kind,last,tracking=false){
   clearTimeout(watches.get(kind)?.timer);
-  const state = {kind, id:last.id, failures:0};
+  const state = {kind, id:last.id, tracking, failures:0};
   watches.set(kind,state);
   $(creators[kind]+'Btn').disabled = true;
   checkCreation(kind);
@@ -120,16 +168,15 @@ async function checkCreation(kind){
   try {
     const task = await api(creationPaths[kind]+'/'+encodeURIComponent(state.id), {signal:AbortSignal.timeout(16000)});
     if (task?.id !== state.id || !task.status) throw new Error();
+    if (watches.get(kind) !== state) return;
     state.task = task;
     state.failures = 0;
-    state.done = ['succeeded','failed'].includes(_normTaskStatus(task.status));
+    const done = ['succeeded','failed'].includes(_normTaskStatus(task.status));
+    if (done && state.tracking) notifyResult(state,task);
+    state.tracking = !done;
+    state.done = done;
     mergeTask(task);
-    if (state.done){
-      const pending = loadTasks();
-      if (pending && task.result?.filename && !mediaByName.has(task.result.filename)){
-        pending.then(()=>{if (!mediaByName.has(task.result.filename)) loadTasks();});
-      }
-    }
+    if (done) loadTasks();
   } catch (e){
     if ([401,403,404].includes(e.status)){
       state.stopped = e.status === 404 ? '任务记录已移除' : '无权查看，请核对登录状态';
@@ -139,6 +186,7 @@ async function checkCreation(kind){
     }
   } finally {
     state.busy = false;
+    if (watches.get(kind) !== state) return;
     state.next = Date.now()+delay;
     $(creators[kind]+'Btn').disabled = !(state.done || state.stopped);
     if (!state.done && !state.stopped) state.timer = setTimeout(() => checkCreation(kind), delay);

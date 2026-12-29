@@ -157,9 +157,11 @@ function refreshAll(){ loadStatus(); loadPool(); loadApikey(); loadRepoStatus(fa
 refreshAll();
 startStudio();
 setInterval(() => {
-  loadStatus(); loadPool();
-  if (['home','tasks','media','usage'].includes(activePage()) && !document.hidden) loadTasks();
+  if (document.hidden) return;
+  loadStatus();
+  if (activePage()==='pool') loadPool();
+  if (['home','tasks','media','usage'].includes(activePage())) loadTasks();
 }, 8000);
 setInterval(() => {
-  loadRepoStatus(false);
+  if (!document.hidden) loadRepoStatus(false);
 }, 60000);

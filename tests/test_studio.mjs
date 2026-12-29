@@ -8,7 +8,7 @@ const requests = [];
 const task = {id:'test',kind:'video',status:'processing'};
 const replies = [task,null,null,task,{...task,status:'completed'}];
 const ctx = vm.createContext({
-  $:id=>elements[id], AbortSignal, localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
+  $:id=>elements[id], toast:()=>{}, AbortSignal, localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
   setTimeout:(fn,delay)=>{timers.set(fn,delay);return fn;}, clearTimeout:fn=>timers.delete(fn),
   api:async (path,opts)=>{
     requests.push([path,opts]);
@@ -35,6 +35,12 @@ assert.deepEqual([...timers.values()],[4000]);
 await ctx.checkCreation('video');
 assert.equal(timers.size,0);
 assert.equal(elements.vidBtn.disabled,false);
+ctx.confirm = ()=>false;
+vm.runInContext("allTasks.push({kind:'video',prompt:'test',status:'processing'})",ctx);
+const previous = requests.length;
+await ctx.submitCreation('video');
+assert.equal(requests.length,previous);
+ctx.confirm = ()=>true;
 await ctx.submitCreation('video');
 assert.equal(elements.vidBtn.disabled,true);
 assert.equal(JSON.parse(storage.get('studio.last.video')).unknown,true);
@@ -49,3 +55,17 @@ assert.equal(ctx.params(legacy).size,undefined);
 assert.equal(ctx.params({...legacy,prompt:'different'}).duration,undefined);
 assert.equal(ctx.params({...legacy,api_prompt:'全新文生视频创作：生成一个16:9横屏宽屏视频（16:9 widescreen landscape video，时长严格为 6 秒）：画幅 9:16'}).size,'16:9');
 console.log('PASS legacy parameters and user text isolation');
+
+const notifications = [];
+ctx.Notification = class {
+  static permission = 'granted';
+  constructor(title,options){notifications.push({title,options});}
+};
+storage.set('studio.notify','true');
+const tracked = {tracking:true,kind:'video'};
+ctx.notifyResult(tracked,{id:'done',status:'completed'});
+ctx.notifyResult(tracked,{id:'done',status:'completed'});
+ctx.notifyResult({tracking:false,kind:'video'},{id:'history',status:'completed'});
+assert.equal(notifications.length,1);
+assert.equal(notifications[0].options.tag,'done');
+console.log('PASS one notification per tracked result, no history replay');

@@ -44,6 +44,7 @@ import threading
 import time
 import uuid
 import zipfile
+import media_library
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -3327,19 +3328,44 @@ def admin_media(_=Depends(auth)):
     if os.path.isdir(d):
         for name in os.listdir(d):
             p = os.path.join(d, name)
-            if not os.path.isfile(p):
+            if name.startswith('.') or os.path.islink(p) or not os.path.isfile(p):
                 continue
             ext = os.path.splitext(name)[1].lower()
-            stat = os.stat(p)
+            try:
+                stat = os.stat(p)
+            except FileNotFoundError:
+                continue
             is_video = ext in VIDEO_FORMATS
             item = {"name": name, "url": media_url(name), "bytes": stat.st_size,
                     "mtime": int(stat.st_mtime), "kind": "video" if is_video else "image"}
+            item["favorite"] = media_library.marker(d, name).is_file()
             if is_video:
                 from urllib.parse import quote
                 item["thumbnail_url"] = f"/v1/media/{quote(name, safe='')}/thumbnail?v={source_version(stat)}"
             items.append(item)
     items.sort(key=lambda x: x["mtime"], reverse=True)
     return {"media": items, "count": len(items)}
+
+
+@app.get("/admin/library")
+def console_library(request: Request, _=Depends(auth)):
+    return media_library.library_page(store.list_tasks(sys.maxsize), admin_media(_)["media"], request.query_params)
+
+
+@app.post("/admin/media/favorite")
+def favorite_media(payload: dict = Body(...), _=Depends(auth)):
+    return media_library.favorite(CFG.media_dir, payload.get("name"), payload.get("favorite"))
+
+
+@app.post("/admin/media/archive")
+def media_archive(payload: dict = Body(...), _=Depends(auth)):
+    names = payload.get("names")
+    if not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
+        raise HTTPException(400, "请选择媒体文件")
+    paths = [media_library.media_file(CFG.media_dir, name) for name in dict.fromkeys(names)]
+    return StreamingResponse(media_library.zip_stream(paths), media_type="application/zip", headers={
+        "Content-Disposition": "attachment; filename=muse-media.zip", "X-Accel-Buffering": "no",
+        "Cache-Control": "private, no-store"})
 
 
 @app.post("/admin/media/delete")
@@ -3359,7 +3385,11 @@ def delete_media(payload: dict = Body(default={}), _=Depends(auth)):
         p = os.path.join(d, name)
         if os.path.isfile(p):
             try:
-                os.remove(p)
+                with media_library.retention_lock(d):
+                    if media_library.marker(d, name).exists():
+                        errors.append(f"{name}: 请先取消收藏")
+                        continue
+                    os.remove(p)
                 _clear_media_thumbnail(name)
                 removed += 1
             except OSError as e:
@@ -3375,7 +3405,10 @@ def delete_single_media(name: str, _=Depends(auth)):
     if not os.path.isfile(p):
         raise HTTPException(404, "文件不存在")
     try:
-        os.remove(p)
+        with media_library.retention_lock(CFG.media_dir):
+            if media_library.marker(CFG.media_dir, name).exists():
+                raise HTTPException(409, "请先取消收藏")
+            os.remove(p)
         _clear_media_thumbnail(name)
         return {"status": "ok", "deleted": name}
     except OSError as e:
@@ -3609,10 +3642,13 @@ def _cleanup_storage_sync() -> dict:
         for name in os.listdir(CFG.media_dir):
             p = os.path.join(CFG.media_dir, name)
             try:
-                if os.path.isfile(p) and os.stat(p).st_mtime < cutoff:
-                    os.remove(p)
-                    _clear_media_thumbnail(name)
-                    removed_media += 1
+                with media_library.retention_lock(CFG.media_dir):
+                    if name.startswith('.') or media_library.marker(CFG.media_dir, name).exists():
+                        continue
+                    if os.path.isfile(p) and os.stat(p).st_mtime < cutoff:
+                        os.remove(p)
+                        _clear_media_thumbnail(name)
+                        removed_media += 1
             except OSError:
                 pass
     if removed_temp or removed_media:
@@ -3689,7 +3725,7 @@ if UPSTREAM_SLUG and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", UPSTRE
     UPSTREAM_SLUG = ""
 TRACKED_REPO_PATHS = [
     "app.py", "engine.py", "store.py", "cdp.py", "config.py", "proxy.py",
-    "generation_timing.py", "thumbnails.py", "GENERATION_QUEUE.md", "VERSION_REPORTING.md",
+    "generation_timing.py", "thumbnails.py", "media_library.py", "GENERATION_QUEUE.md", "VERSION_REPORTING.md",
     "admin.html", "README.md", "version.json", "requirements.txt",
     "Dockerfile", "docker-compose.yml", ".env.example", ".gitignore",
     "LICENSE", "extension", "deploy", "tools", "web",
