@@ -5,7 +5,7 @@ let taskPageSize = 20;
 let taskSortDesc = true;
 
 function _normTaskStatus(st){
-  if (st === 'completed' || st === 'succeeded') return 'succeeded';
+  if (st === 'completed' || ['succeeded','success','done'].includes(st)) return 'succeeded';
   if (st === 'processing' || st === 'running') return 'processing';
   if (st === 'queued' || st === 'pending') return 'queued';
   if (st === 'failed' || st === 'error') return 'failed';
@@ -34,14 +34,14 @@ function getFilteredTasks(){
   const kind = $('taskKindFilter')?.value || '';
   const dFrom = $('taskDateFrom')?.value || '';
   const dTo = $('taskDateTo')?.value || '';
-  const fromTs = dFrom ? new Date(dFrom + 'T00:00:00').getTime() / 1000 : 0;
-  const toTs = dTo ? new Date(dTo + 'T23:59:59').getTime() / 1000 : 0;
+  const fromTs = dFrom ? new Date(dFrom + 'T00:00:00+08:00').getTime() / 1000 : 0;
+  const toTs = dTo ? new Date(dTo + 'T23:59:59.999+08:00').getTime() / 1000 : 0;
 
   const hasFilter = !!(q || st || kind || dFrom || dTo);
   if ($('taskFilterReset')) $('taskFilterReset').style.display = hasFilter ? '' : 'none';
 
   const list = allTasks.filter(item => {
-    if (st && _normTaskStatus(item.status) !== st) return false;
+    if (!matchStatus(item,st)) return false;
     if (kind && (item.kind || '') !== kind) return false;
     if (fromTs && (item.created_at || 0) < fromTs) return false;
     if (toTs && (item.created_at || 0) > toTs) return false;
@@ -89,41 +89,9 @@ function renderTasks(){
     $('taskPagerBtns').innerHTML = btns.join('');
   }
 
-  if (!allTasks.length){
-    $('taskBody').innerHTML = '<tr><td colspan="8" class="empty">暂无任务记录</td></tr>';
-    return;
-  }
-  if (!slice.length){
-    $('taskBody').innerHTML = '<tr><td colspan="8" class="empty">没有符合筛选条件的任务</td></tr>';
-    return;
-  }
-
-  $('taskBody').innerHTML = slice.map(item => {
-    const norm = _normTaskStatus(item.status);
-    const cls = norm === 'succeeded' ? 'ok' : norm === 'failed' ? 'bad'
-              : norm === 'processing' ? 'info' : 'warn';
-    const accountLabel = accounts.find(a => a.id === item.account)?.label;
-    const accountText = accountLabel ? accountLabel + ' (' + item.account + ')' : item.account;
-    let out = '—';
-    if (item.result && item.result.url){
-      out = `<a class="task-res-link" href="${esc(item.result.url)}" target="_blank">查看结果 ↗</a>${item.result.bytes ? ` <span class="mono">${fmtBytes(item.result.bytes)}</span>` : ''}`;
-    } else if (item.error){
-      out = `<span style="color:var(--bad)">${esc(item.error).slice(0,120)}</span>`;
-    }
-    const kindBadge = item.kind === 'video'
-      ? '<span class="badge info">视频</span>'
-      : '<span class="badge purple">图片</span>';
-    return `<tr>
-      <td class="mono"><b style="color:var(--text)">${esc(item.id)}</b>${item.account ? `<br><small>${esc(accountText)} · #${item.attempt || 1}</small>` : ''}</td>
-      <td>${kindBadge}</td>
-      <td><span class="ellip" title="${esc(item.prompt)}">${esc(item.prompt)}</span></td>
-      <td><span class="badge ${cls}">${esc(item.status)}</span></td>
-      <td class="mono">${taskDuration(item)}</td>
-      <td class="mono">${fmtTime(item.created_at)}</td>
-      <td>${out}</td>
-      <td><button class="danger mini icon-btn" onclick="delTask('${item.id}')" title="删除" aria-label="删除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button></td>
-    </tr>`;
-  }).join('');
+  const empty = allTasks.length ? '没有符合筛选条件的任务' : '暂无任务记录';
+  const notice = taskError && allTasks.length ? '<p class="problem">查询暂时中断 · 显示上次结果，将自动重试</p>' : '';
+  $('taskBody').innerHTML = notice + (slice.map(taskRow).join('') || taskError || empty);
 }
 
 function onTaskFilterChange(){ taskPage = 1; renderTasks(); }
@@ -144,17 +112,6 @@ function onTaskPageSizeChange(){
   renderTasks();
 }
 
-async function loadTasks(){
-  try{
-    const d = await api('/admin/tasks?limit=200');
-    allTasks = d.tasks || [];
-    $('taskCount').textContent = allTasks.length;
-    updateTaskStats(allTasks);
-    renderTasks();
-  }catch(e){
-    $('taskBody').innerHTML = `<tr><td colspan="8" class="empty">加载失败：${esc(e.message)}</td></tr>`;
-  }
-}
 async function delTask(id){
   try{ await api('/admin/tasks/' + id, {method:'DELETE'}); loadTasks(); }
   catch(e){ toast('删除失败：' + e.message, 'bad'); }

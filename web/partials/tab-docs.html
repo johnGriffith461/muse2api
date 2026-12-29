@@ -32,7 +32,8 @@ curl -X POST <span class="s">"BASE/v1/chat/completions"</span> \
 
 <span class="c"># 流式：加 "stream":true，返回标准 SSE（data: {...} / data: [DONE]）</span></pre>
 
-      <h4>3. 生图（curl）</h4>
+      <h4>3. 生成图片</h4>
+      <p>异步生成可调用 <code>POST /v1/images/tasks</code>，保存返回的 id，再用 <code>GET /v1/images/tasks/{id}</code> 查询。同步调用示例如下。</p>
       <pre class="code"><span class="cp" onclick="cp(this)">复制</span>curl -X POST <span class="s">"BASE/v1/images/generations"</span> \
   -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span> \
   -H <span class="s">"Content-Type: application/json"</span> \
@@ -41,13 +42,14 @@ curl -X POST <span class="s">"BASE/v1/chat/completions"</span> \
 <span class="c"># 返回</span>
 {<span class="k">"created"</span>:1790148495,<span class="k">"data"</span>:[{
   <span class="k">"revised_prompt"</span>:<span class="s">"一只戴宇航头盔的柴犬"</span>,
-  <span class="k">"url"</span>:<span class="s">"http://your-server:18610/v1/media/xxxx.webp"</span>,
+  <span class="k">"url"</span>:<span class="s">"BASE/v1/media/xxxx.webp"</span>,
   <span class="k">"kind"</span>:<span class="s">"image"</span>,<span class="k">"bytes"</span>:23860}]}
 
 <span class="c"># url 是完整绝对地址，可直接给下游渲染 / 下载；/v1/media/* 无需鉴权。</span>
 <span class="c"># 想要 base64 就传 "response_format":"b64_json"。</span></pre>
 
-      <h4>4. 生视频（curl，异步）</h4>
+      <h4>4. 生成视频并查询进度</h4>
+      <p>时长为 4–30 秒的整数，画幅支持 21:9、16:9、4:3、1:1、3:4、9:16。创建后保存任务 ID，查询中断时使用同一 ID 继续查询。状态为 completed 时从 result.url 下载成片。</p>
       <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="c"># ① 创建任务</span>
 curl -X POST <span class="s">"BASE/v1/videos"</span> \
   -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span> \
@@ -57,7 +59,7 @@ curl -X POST <span class="s">"BASE/v1/videos"</span> \
 
 <span class="c"># ② 轮询结果</span>
 curl <span class="s">"BASE/v1/videos/task_xxx"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span>
-<span class="c"># → {"status":"succeeded","result":{"url":"/v1/media/xxx.mp4"}}</span></pre>
+<span class="c"># → {"status":"completed","result":{"url":"/v1/media/xxx.mp4"}}</span></pre>
 
       <h4>5. Python（openai SDK 兼容）</h4>
       <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="k">from</span> openai <span class="k">import</span> OpenAI
@@ -76,7 +78,7 @@ t = requests.post(<span class="s">"BASE/v1/videos"</span>, json={<span class="s"
 <span class="k">while</span> <span class="k">True</span>:
     s = requests.get(<span class="s">f"BASE/v1/videos/{t['id']}"</span>,
                      headers={<span class="s">"Authorization"</span>:<span class="s">"Bearer m2a_..."</span>}).json()
-    <span class="k">if</span> s[<span class="s">"status"</span>] <span class="k">in</span> (<span class="s">"succeeded"</span>,<span class="s">"failed"</span>): <span class="k">break</span>
+    <span class="k">if</span> s[<span class="s">"status"</span>] <span class="k">in</span> (<span class="s">"completed"</span>,<span class="s">"succeeded"</span>,<span class="s">"failed"</span>): <span class="k">break</span>
     time.sleep(<span class="s">5</span>)
 <span class="k">print</span>(s)</pre>
 

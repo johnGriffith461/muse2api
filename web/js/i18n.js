@@ -12,6 +12,15 @@ function setLang(v){
 }
 /* 整句：中文 → 英文 */
 const I18N_EN = {
+  "总览":"Overview", "图片创作":"Create image", "视频创作":"Create video", "任务中心":"Tasks",
+  "调用记录":"API calls", "用量统计":"Usage", "账号管理":"Accounts", "存储管理":"Storage",
+  "密钥管理":"API keys", "最近生成":"Recent works", "进行中":"In progress", "今日完成":"Completed today",
+  "失败待处理":"Failed", "进入媒体库 →":"Media library →", "任务中心 →":"Tasks →", "带回创作":"Reuse",
+  "任务详情":"Task details", "详情":"Details", "画幅":"Aspect ratio", "播放":"Play", "预览":"Preview",
+  "文件已清理":"File removed", "继续查看":"Track task", "立即查询":"Check now", "全部进行中":"All active tasks",
+  "查询暂时中断":"Temporarily offline", "时长（4–30 秒）":"Duration (4–30 s)", "未关联任务":"No linked task",
+  "描述画面、主体、风格和细节…":"Describe the subject, scene, style and details…",
+  "提示词、任务 ID 或文件名":"Prompt, task ID or file name", "清理时间未知":"Cleanup time unknown",
   "排队与生成时限": "Queue and generation timeouts",
   "排队不占用生成时限。任务获得并发槽位和账号后开始计算生成时间；重试时等待账号也不计入。": "Queue time does not consume the generation budget. Execution starts after acquiring a slot and account; retry account waits are excluded too.",
   "独立排队时限（秒，0 为不限）": "Separate queue timeout (seconds; 0 = unlimited)",

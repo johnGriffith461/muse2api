@@ -26,10 +26,18 @@ $('mediaDialog').addEventListener('click', e => {
 });
 
 function openMediaPreview(name){
-  const media = _allMedia.find(m => m.name === name && m.kind === 'video');
+  const media = _allMedia.find(m => m.name === name);
   if (!media) return;
   releaseMediaPlayer();
   $('mediaPreviewTitle').textContent = name;
+  if (media.kind === 'image'){
+    const img = new Image();
+    img.src = media.url;
+    img.alt = media.name;
+    $('mediaPlayer').append(img);
+    $('mediaDialog').showModal();
+    return;
+  }
   const video = document.createElement('video');
   video.controls = true;
   video.playsInline = true;
@@ -48,9 +56,109 @@ $('mediaGrid').addEventListener('click', e => {
   openMediaPreview(trigger.closest('.tile').dataset.name);
 });
 
+function filterMedia(){
+  _mediaPage = 1;
+  _selectedMedia.clear();
+  renderMedia();
+}
+function resetMedia(){
+  $('mediaSearch').value = '';
+  $('mediaDay').value = '';
+  setMediaKind('');
+}
 function getFilteredMedia(){
-  if (!_mediaKind) return _allMedia;
-  return _allMedia.filter(m => m.kind === _mediaKind);
+  const query = $('mediaSearch').value.toLowerCase().trim();
+  const date = $('mediaDay').value;
+  return _allMedia.filter(m=>{
+    if (_mediaKind && m.kind !== _mediaKind) return false;
+    if (date && day(m.mtime) !== date) return false;
+    const task = tasksByFile.get(m.name);
+    return [m.name, task?.prompt, task?.id].join(' ').toLowerCase().includes(query);
+  });
+}
+// Stored ZIP entries keep already compressed videos intact and require one browser download.
+const zipCrcTable = Uint32Array.from({length:256}, (_, index)=>{
+  let value = index;
+  for (let bit=0;bit<8;bit++) value = (value>>>1) ^ ((value&1) ? 0xedb88320 : 0);
+  return value;
+});
+async function zipEntry(blob, media, offset){
+  const name = new TextEncoder().encode(media.name);
+  let crc = 0xffffffff;
+  for (let start=0;start<blob.size;start+=1048576){
+    const chunk = new Uint8Array(await blob.slice(start,start+1048576).arrayBuffer());
+    for (const byte of chunk) crc = zipCrcTable[(crc^byte)&255] ^ (crc>>>8);
+  }
+  const time = new Date((media.mtime+28800)*1000);
+  const local = new DataView(new ArrayBuffer(30));
+  local.setUint32(0,0x04034b50,true);
+  local.setUint16(4,20,true);
+  local.setUint16(6,0x800,true);
+  local.setUint16(10,(time.getUTCHours()<<11) | (time.getUTCMinutes()<<5) | (time.getUTCSeconds()>>1),true);
+  local.setUint16(12,((time.getUTCFullYear()-1980)<<9) | ((time.getUTCMonth()+1)<<5) | time.getUTCDate(),true);
+  local.setUint32(14,~crc,true);
+  local.setUint32(18,blob.size,true);
+  local.setUint32(22,blob.size,true);
+  local.setUint16(26,name.length,true);
+  const central = new DataView(new ArrayBuffer(46));
+  central.setUint32(0,0x02014b50,true);
+  central.setUint16(4,20,true);
+  new Uint8Array(central.buffer,6,26).set(new Uint8Array(local.buffer,4));
+  central.setUint32(42,offset,true);
+  return {body:new Blob([local,name,blob]), index:new Blob([central,name])};
+}
+function saveArchive(entries,offset){
+  const directory = new Blob(entries.map(entry=>entry.index));
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0,0x06054b50,true);
+  end.setUint16(8,entries.length,true);
+  end.setUint16(10,entries.length,true);
+  end.setUint32(12,directory.size,true);
+  end.setUint32(16,offset,true);
+  const file = new Blob([...entries.map(entry=>entry.body),directory,end],{type:'application/zip'});
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = 'muse-'+Date.now()+'.zip';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+}
+async function downloadSelectedMedia(){
+  const names = [..._selectedMedia];
+  const button = $('downloadSelected');
+  button.disabled = true;
+  const report = $('downloadReport');
+  report.replaceChildren();
+  const entries = [];
+  let offset = 0;
+  try {
+    for (const name of names){
+      const row = document.createElement('div');
+      row.textContent = name+' · 正在读取…';
+      report.append(row);
+      try {
+        const media = mediaByName.get(name);
+        if (entries.length>=65535 || offset+media.bytes+1024>=2**32){
+          row.textContent = name+' · 超出 ZIP 容量，请分批选择';
+          continue;
+        }
+        const response = await fetch(media.url,{signal:AbortSignal.timeout(120000)});
+        if (!response.ok || response.headers.get('content-type')?.includes('text/html')) throw new Error();
+        const blob = await response.blob();
+        if (!blob.size || blob.size !== media.bytes) throw new Error();
+        const entry = await zipEntry(blob,media,offset);
+        entries.push(entry);
+        offset += entry.body.size;
+        row.textContent = name+' · 已加入 ZIP';
+      } catch {
+        row.textContent = name+' · 下载失败，请检查文件后重试';
+      }
+    }
+    if (entries.length) saveArchive(entries,offset);
+  } catch {
+    report.append('打包失败，请分批选择');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function updateMediaSelectionUI(){
@@ -61,6 +169,8 @@ function updateMediaSelectionUI(){
   const btnDel = $('btnDelSelectedMedia');
   const countEl = $('selMediaCount');
 
+  $('downloadSelected').hidden = !count;
+  $('downloadSelected').textContent = '下载选中 ('+count+')';
   if (countEl) countEl.textContent = count;
   if (btnDel) {
     btnDel.style.display = count > 0 ? 'inline-flex' : 'none';
@@ -110,6 +220,7 @@ function toggleSelectAllMedia(){
 
 function setMediaKind(kind){
   _mediaKind = kind;
+  _selectedMedia.clear();
   _mediaPage = 1;
   document.querySelectorAll('.media-seg .seg-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.mkind === kind);
@@ -164,13 +275,14 @@ function renderMedia(){
   }
 
   $('mediaGrid').innerHTML = slice.map(m => {
+    const task = tasksByFile.get(m.name);
     const isSel = _selectedMedia.has(m.name);
     const kindLabel = m.kind === 'video' ? '视频' : '图片';
     const openTip = m.kind === 'video' ? '播放视频' : '打开';
     return `
     <div class="tile ${isSel ? 'selected' : ''}" data-name="${esc(m.name)}">
       <label class="check-tag" title="勾选以批量操作" onclick="event.stopPropagation()">
-        <input type="checkbox" class="tile-check" ${isSel ? 'checked' : ''} onchange="toggleMediaSelect('${esc(m.name)}')">
+        <input type="checkbox" class="tile-check" ${isSel ? 'checked' : ''} onchange="toggleMediaSelect(this.closest('.tile').dataset.name)">
       </label>
       <span class="tile-kind ${m.kind === 'video' ? 'is-vid' : 'is-img'}">${kindLabel}</span>
       ${m.kind === 'video'
@@ -178,18 +290,22 @@ function renderMedia(){
             ${m.thumbnail_url ? `<img src="${esc(m.thumbnail_url)}" loading="lazy" decoding="async" alt="" onerror="this.hidden=true">` : ''}
             <span class="play-icon" aria-hidden="true">▶</span>
           </button>`
-        : `<div class="thumb"><img src="${esc(m.url)}" loading="lazy" alt=""></div>`}
+        : `<button class="thumb" data-preview="${esc(m.name)}" aria-label="预览图片"><img src="${esc(m.url)}" loading="lazy" alt=""></button>`}
       <div class="meta">
         <div class="nm" title="${esc(m.name)}">${esc(m.name)}</div>
         <div style="margin-top:3px">${fmtBytes(m.bytes)} · ${fmtTime(m.mtime)}</div>
+        <div class="clamp" data-no-i18n>${esc(task?.prompt || '未关联任务')}</div>
+        <div>${cleanupTime(m)}</div>
         <div class="ac">
+          <button class="ghost mini" data-copy-url="${esc(m.url)}">复制链接</button>
+          ${task ? `<button class="ghost mini" data-id="${esc(task.id)}" data-detail>详情</button>` : ''}
           <a class="tile-ic-btn info" href="${esc(m.url)}" target="_blank" ${m.kind === 'video' ? 'data-play-video' : ''} title="${openTip}" aria-label="${openTip}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </a>
           <a class="tile-ic-btn" href="${esc(m.url)}" download title="下载" aria-label="下载">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           </a>
-          <button type="button" class="tile-ic-btn danger" onclick="delSingleMedia('${esc(m.name)}')" title="删除" aria-label="删除">
+          <button type="button" class="tile-ic-btn danger" onclick="delSingleMedia(this.closest('.tile').dataset.name)" title="删除" aria-label="删除">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
           </button>
         </div>
@@ -243,18 +359,11 @@ async function delSelectedMedia(){
   }
 }
 
-async function loadMedia(){
-  closeMediaPreview();
-  try{
-    const d = await api('/admin/media');
-    const ms = d.media || [];
-    _allMedia = ms;
-    const validNames = new Set(ms.map(m => m.name));
-    for (const name of Array.from(_selectedMedia)) {
-      if (!validNames.has(name)) _selectedMedia.delete(name);
-    }
-    $('mediaCount').textContent = ms.length;
-    $('sMedia').textContent = ms.length;
-    renderMedia();
-  }catch(e){ $('mediaGrid').innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; }
+function loadMedia(){return loadTasks();}
+function syncMediaSelection(){
+  for (const name of _selectedMedia){
+    if (!mediaByName.has(name)) _selectedMedia.delete(name);
+  }
+  $('mediaCount').textContent = _allMedia.length;
+  $('sMedia').textContent = _allMedia.length;
 }

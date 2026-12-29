@@ -87,7 +87,7 @@ async function api(path, opts){
     else if (r.ok && data) setAuth(true);
   }
   if (r.status === 401){
-    throw new Error('API Key 未填写或填写错误');
+    throw Object.assign(new Error('API Key 未填写或填写错误'), {status:r.status});
   }
   if (!r.ok) {
     let msg = '';
@@ -113,7 +113,7 @@ async function api(path, opts){
       };
       msg = statusHints[r.status] || ('服务返回了无法解析的响应 (HTTP ' + r.status + ')，请稍后重试或查看服务器日志');
     }
-    throw new Error(msg || ('HTTP ' + r.status));
+    throw Object.assign(new Error(msg || ('HTTP ' + r.status)), {status:r.status});
   }
   return data;
 }
@@ -130,9 +130,7 @@ function fmtBytes(n){
 }
 function fmtTime(ts){
   if (!ts) return '—';
-  const d = new Date(ts * 1000);
-  const p = n => String(n).padStart(2,'0');
-  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return new Date((Number(ts)+28800)*1000).toISOString().slice(0,19).replace('T',' ');
 }
 function ago(ts){
   if (!ts) return '从未';
@@ -149,6 +147,8 @@ function cp(el){
 
 /* ================= 页签 ================= */
 function goTab(name){
+  if (name === 'play') name = 'image';
+  if (!/^[a-z-]+$/.test(name)) return;
   const b = document.querySelector(`nav.tabs button[data-t="${name}"]`);
   if (b) b.click();
 }
@@ -173,8 +173,7 @@ document.querySelectorAll('nav.tabs button').forEach(b => {
     document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
     b.classList.add('active');
     $('tab-' + b.dataset.t).classList.add('active');
-    if (b.dataset.t === 'tasks') loadTasks();
-    if (b.dataset.t === 'media') loadMedia();
+    onStudioPage(b);
     if (b.dataset.t === 'cookie') $('cmdText').textContent = buildCmd($('inBase').value);
   };
 });

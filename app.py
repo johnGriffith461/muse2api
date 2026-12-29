@@ -3682,6 +3682,11 @@ if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", REPO_SLUG):
 REPO_REF = os.environ.get("MUSE2API_REPO_REF", "main")
 REPO_URL = f"https://github.com/{REPO_SLUG}"
 MANAGED_DEPLOYMENT = os.environ.get("MUSE2API_MANAGED_DEPLOYMENT", "0") == "1"
+# 上游是只读参照：一键更新永远只认 REPO_SLUG（自己的 fork），
+# 这里只用来告诉你上游有没有值得合并的东西，不会自动拉取。
+UPSTREAM_SLUG = os.environ.get("MUSE2API_UPSTREAM_REPOSITORY", "czg86389-hub/muse2api").strip()
+if UPSTREAM_SLUG and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", UPSTREAM_SLUG):
+    UPSTREAM_SLUG = ""
 TRACKED_REPO_PATHS = [
     "app.py", "engine.py", "store.py", "cdp.py", "config.py", "proxy.py",
     "generation_timing.py", "thumbnails.py", "GENERATION_QUEUE.md", "VERSION_REPORTING.md",
@@ -3690,6 +3695,7 @@ TRACKED_REPO_PATHS = [
     "LICENSE", "extension", "deploy", "tools", "web",
 ]
 _UPDATE_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_UPSTREAM_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 
 def _read_env_key(key: str) -> str:
@@ -3813,6 +3819,66 @@ def _ensure_git_repo(token: str = ""):
     _git(["config", "user.email", "czg86389-hub@users.noreply.github.com"])
 
 
+def _check_upstream_sync(force: bool = False) -> dict:
+    """只读地看上游仓库有没有你 fork 里还没有的提交。
+
+    一键更新只跟 REPO_SLUG（自己的 fork），所以上游发版不会自动进来。
+    这里给出差异数量和提交标题，由维护者决定要不要手动合并。
+    任何自动合并都可能冲掉本地定制，因此本函数不写文件、不动 git。
+    """
+    now = time.time()
+    if not UPSTREAM_SLUG:
+        return {"configured": False, "reason": "未配置上游仓库"}
+    if not force and _UPSTREAM_CACHE["data"] and now - _UPSTREAM_CACHE["ts"] < 300:
+        return _UPSTREAM_CACHE["data"]
+    result: dict[str, Any] = {
+        "configured": True, "repo_url": f"https://github.com/{UPSTREAM_SLUG}",
+        "ref": REPO_REF, "behind": 0, "ahead": 0, "commits": [],
+        "checked_at": int(now), "error": "",
+    }
+    token = _read_env_key("GITHUB_TOKEN")
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "muse2api-updater"}
+    params = {"sha": REPO_REF, "per_page": 10}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        response = _github_update_get(
+            f"https://api.github.com/repos/{UPSTREAM_SLUG}/compare/"
+            f"{REPO_REF}...{REPO_REF}",
+            token=token, params=params, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+        result["behind"] = int(payload.get("behind_by") or 0)
+        result["ahead"] = int(payload.get("ahead_by") or 0)
+    except Exception as exc:  # noqa: BLE001
+        result["error"] = f"{type(exc).__name__}: {exc}"[:200]
+    # 用本地 git 直接比对更准（上游已 fetch 过时）
+    try:
+        if os.path.isdir(os.path.join(BASE_DIR, ".git")):
+            up_ref = "upstream/" + REPO_REF
+            have = _git(["rev-parse", "--verify", up_ref], timeout=15)
+            if have.returncode == 0:
+                counts = _git(["rev-list", "--left-right", "--count",
+                               f"{up_ref}...HEAD"], timeout=20)
+                if counts.returncode == 0 and counts.stdout.strip():
+                    left, right = counts.stdout.split()[:2]
+                    result["behind"] = int(left)
+                    result["ahead"] = int(right)
+                    if int(left):
+                        logres = _git(["log", "--oneline", "--no-decorate",
+                                       f"HEAD..{up_ref}", "-n", "10"], timeout=20)
+                        if logres.returncode == 0:
+                            result["commits"] = [
+                                ln.strip() for ln in logres.stdout.splitlines() if ln.strip()]
+    except Exception as exc:  # noqa: BLE001
+        result.setdefault("error", "")
+        if not result["error"]:
+            result["error"] = f"{type(exc).__name__}: {exc}"[:200]
+    result["has_upstream_update"] = result["behind"] > 0
+    _UPSTREAM_CACHE.update(ts=now, data=result)
+    return result
+
+
 def _check_update_sync(force: bool = False, _auto_upgrade: bool = False) -> dict:
     """A check is read-only. Report installed files and remote state separately."""
     now = time.time()
@@ -3832,9 +3898,20 @@ def _check_update_sync(force: bool = False, _auto_upgrade: bool = False) -> dict
             local_sha = f.read().strip()
     local_sha = local_sha[:7]
     local_dirty = False
+    dirty_paths: list[str] = []
     if has_git:
         changed = _git(["status", "--porcelain", "--", *TRACKED_REPO_PATHS])
         local_dirty = changed.returncode == 0 and bool(changed.stdout.strip())
+        if local_dirty:
+            for line in changed.stdout.splitlines():
+                # porcelain 格式：` M path` / `?? path` / `R  old -> new`
+                name = line[3:].strip() if len(line) > 3 else ""
+                if " -> " in name:
+                    name = name.split(" -> ", 1)[1].strip()
+                if name.startswith('"') and name.endswith('"'):
+                    name = name[1:-1]
+                if name:
+                    dirty_paths.append(name)
     # 本地可能比远端"更新"：服务器上做了本地提交（local-snapshot 分支）。
     # 只比 sha 是否相等会把"本地领先"误报成"有新版本可更新"，
     # 而那个按钮会 git checkout -f 到远端，等于把本地提交全抹掉。
@@ -3889,6 +3966,7 @@ def _check_update_sync(force: bool = False, _auto_upgrade: bool = False) -> dict
             "has_update": has_update, "local_ahead": local_ahead,
             "up_to_date": (not has_update and not local_dirty) if verified else None,
             "local_dirty": local_dirty,
+            "dirty_paths": dirty_paths,
             "check_error": "; ".join(errors), "managed_deployment": MANAGED_DEPLOYMENT,
             "highlights": highlights, "highlights_en": highlights_en,
             "recent_commits": commits, "checked_at": int(now)}
@@ -3915,6 +3993,19 @@ def _upgrade_from_github_sync() -> dict:
             "本地提交领先于远端仓库，直接更新会覆盖本地改动。"
             f"请先把本地提交（{(status_now.get('local_sha') or '')[:7]}）"
             "推送到远端，或用备份脚本还原后再更新。")
+    # 工作区有未提交改动时 checkout -f 同样会覆盖掉。local_dirty 以前只用来显示，
+    # 现在必须和 local_ahead 同级拦截，否则服务器上的定制改版会被直接抹掉。
+    if status_now.get("local_dirty"):
+        dirty_paths = status_now.get("dirty_paths") or []
+        shown = "、".join(dirty_paths[:6])
+        if len(dirty_paths) > 6:
+            shown += f" 等 {len(dirty_paths)} 个文件"
+        raise HTTPException(
+            409,
+            "工作区有待提交改动，直接更新会覆盖这些文件："
+            f"{shown or '（未能列出具体文件）'}。"
+            "请先提交并推送（或用 /admin/repo/push）后再更新，"
+            "也可以从备份脚本的快照里还原。")
     # 更新前强制留一份可回退快照：哪怕是正常更新，出问题也能一键还原。
     backup_script = os.environ.get("MUSE2API_BACKUP_SCRIPT", "/data/muse2api-backups/backup.sh")
     if os.path.isfile(backup_script):
@@ -3987,6 +4078,16 @@ def _upgrade_from_github_sync() -> dict:
 async def admin_check_update(force: bool = False):
     """供所有已部署节点实时检测 GitHub 官方仓库是否有新版本更新。"""
     return await asyncio.to_thread(_check_update_sync, force)
+
+
+@app.get("/admin/update/upstream")
+async def admin_check_upstream(force: bool = False):
+    """只读查看上游原始仓库有没有还没合并进自己 fork 的提交。
+
+    一键更新只跟自己的 fork，所以上游发版不会自动进来。这里只报告差异，
+    不执行任何 fetch 之外的写操作，合并与否由维护者决定。
+    """
+    return await asyncio.to_thread(_check_upstream_sync, force)
 
 
 @app.post("/admin/update/upgrade")

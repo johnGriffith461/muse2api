@@ -130,15 +130,6 @@ async function saveGenerationQueue() {
   try { await api('/admin/generation-queue',{method:'PUT',body:JSON.stringify({queue_timeout:Number($('generationQueueTimeout').value)})}); generationQueueLoaded=false;await loadStatus();toast('排队设置已保存','ok'); }
   catch(e){toast(e.message,'bad');}finally{button.disabled=false;}
 }
-function taskDuration(task) {
-  if (task.total_elapsed == null && task.queue_elapsed == null) return task.elapsed ? `${task.elapsed}s` : '—';
-  const total = task.total_elapsed ?? Math.max(0, Date.now()/1000 - task.created_at);
-  const queue = task.status === 'queued' ? total : task.queue_elapsed || 0;
-  const generation = task.elapsed ?? (task.status === 'processing' ? Math.max(0, total - queue) : 0);
-  return `${LANG === 'en' ? 'Queue' : '排队'} ${queue.toFixed(1)}s<br>${LANG === 'en' ? 'Generate' : '生成'} ${generation.toFixed(1)}s<br>${LANG === 'en' ? 'Total' : '总计'} ${total.toFixed(1)}s`;
-}
-
-
 /* ================= 总览刷新 ================= */
 async function loadStatus(){
   try{
@@ -164,9 +155,10 @@ async function loadStatus(){
 function refreshAll(){ loadStatus(); loadPool(); loadApikey(); loadRepoStatus(false); }
 
 refreshAll();
+startStudio();
 setInterval(() => {
   loadStatus(); loadPool();
-  if ($('tab-tasks').classList.contains('active')) loadTasks();
+  if (['home','tasks','media','usage'].includes(activePage()) && !document.hidden) loadTasks();
 }, 8000);
 setInterval(() => {
   loadRepoStatus(false);

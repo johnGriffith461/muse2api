@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>muse2api · 账号池控制台</title>
+<title>muse2api · 创作控制台</title>
 <style>
   :root{
     color-scheme:dark;
@@ -626,6 +626,95 @@
   @media (prefers-reduced-motion:reduce){
     *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
   }
+
+[hidden]{display:none!important}
+.studio-head,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.studio-head{justify-content:space-between;margin:4px 0 16px}
+.studio-head h1,.studio-head h3{margin:0}
+.studio-head h1{font-size:23px}
+.studio-head h3{font-size:17px}
+.subtle{font-size:13px;color:var(--muted);margin:6px 0 14px;font-variant-numeric:tabular-nums}
+.numbers,.recent{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.recent{grid-template-columns:repeat(3,minmax(0,1fr))}
+.work,.number{background:var(--panel);border:1px solid var(--line2);border-radius:var(--radius);overflow:hidden}
+.number{display:grid;justify-items:start;gap:6px;font-weight:500;padding:16px;color:var(--muted);white-space:normal;text-align:left;box-shadow:none}
+.number:hover{background:#182745;border-color:var(--accent)}
+.number strong{font-size:24px;color:var(--text);font-variant-numeric:tabular-nums}
+.number:first-child strong,#navRunning{color:#78b4ff}
+.number:nth-child(2) strong{color:var(--ok)}
+.number:nth-child(3) strong,.problem{color:var(--bad)}
+.caption{padding:14px}
+.cover{position:relative;display:grid;place-items:center;width:100%;padding:0;aspect-ratio:16/9;background:#080d16;border:0;border-radius:0;overflow:hidden}
+.cover img{position:absolute;width:100%;height:100%;object-fit:cover;transition:transform .25s}
+.cover:focus-visible{outline-offset:-3px}
+.cover:hover img{transform:scale(1.03)}
+.cover span{position:relative;border-radius:50%;padding:9px 13px;background:#0009;border:1px solid #ffffff66;color:white}
+.clamp{overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.caption .clamp{height:3.2em}
+.save-file{padding:5px 10px;color:#96c4ff;font-weight:600}
+.task-row{display:flex;align-items:center;flex-wrap:wrap;gap:14px;border-top:1px solid var(--line);padding:16px 0}
+.task-row .cover{width:120px;border-radius:8px}
+.task-info{flex:1 1 190px;min-width:0}
+.task-info .subtle{margin:4px 0}
+#taskDialog{color:var(--text);width:min(620px,94vw);max-height:88dvh;margin:auto;overflow-wrap:anywhere}
+#taskDialog::backdrop{background:#030814bf}
+#taskDialog pre,.prompt-full{white-space:pre-wrap;overflow-wrap:anywhere}
+#taskDialog .actions{margin-top:18px;justify-content:space-between}
+#mediaPlayer img{display:block;max-width:100%;max-height:72dvh;margin:auto;object-fit:contain}
+.creator textarea{display:block;width:100%;resize:vertical;min-height:130px;background:var(--bg2);color:var(--text);padding:14px;font:inherit;border:1px solid var(--line2);border-radius:9px}
+.creator .actions{margin:18px 0;align-items:flex-end}
+.creator label{display:grid;gap:6px;min-width:150px}
+.creator .studio-head{margin:0}
+input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:1140px){.recent{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:780px){
+  .numbers{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .number{padding:10px;font-size:12px}.number strong{font-size:20px}
+  .task-row .cover{width:82px;aspect-ratio:1}.actions{gap:6px}
+  .task-row .actions{max-width:100%}.task-info{flex-basis:150px}
+  .actions button,.actions a{min-height:35px;display:inline-flex;align-items:center}
+  .studio-head h1{font-size:20px}.studio-head button{padding:8px 10px}
+  .creator label{min-width:0;flex:1}.creator .studio-head button{width:100%}
+}
+@media(max-width:600px){.recent{grid-template-columns:minmax(0,1fr)}.caption .clamp{height:auto}}
+
+.filters{margin:12px 0}
+.filters input,.filters select{flex:1 1 140px;width:auto;min-width:0}
+.filters input[type=search]{flex-grow:3}
+#downloadReport,.tile .meta{overflow-wrap:anywhere}
+.tile .ac{flex-wrap:wrap}
+#callBody td{overflow-wrap:anywhere;white-space:normal}
+#tab-calls table{min-width:0}
+#tab-usage h3,#tab-storage h3{margin:16px 0 4px}
+
+main:not(:has(#tab-pool.active,#tab-settings.active,#tab-cookie.active)) #extensionUpgradeNotice{display:none}
+nav.tabs button{padding-block:8px}
+nav.tabs .nav-group{padding-block:10px 4px}
+.filters input,.filters select{background:var(--bg2);color:var(--text);border:1px solid var(--line2);padding:9px 10px;border-radius:8px;font:inherit}
+#tab-media .page-sub{display:none}
+#tab-tasks .stat{cursor:pointer;color:inherit;text-align:left;white-space:normal}
+#tab-tasks .stat:hover{border-color:var(--accent)}
+@media(max-width:1460px){.logo small,#live{display:none}.keybox input{width:122px}}
+@media(max-width:960px){
+  body:not(:has(#tab-settings.active,#tab-pool.active)) :is(#repoHomeLink,#btnRepoTop,#pAcc,#pBr,#keyBox.ok){display:none!important}
+  .pills{margin-left:auto;width:auto}.hwrap{gap:6px}.langsel{max-width:86px}
+  nav.tabs button{padding:8px 9px;gap:5px}
+  .sidebar nav.tabs{scroll-snap-type:x proximity}.sidebar nav.tabs button{scroll-snap-align:center}
+}
+@media(max-width:600px){
+  #tab-tasks .stats{grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-bottom:10px}
+  #tab-tasks .stat{display:block;padding:6px 0;text-align:center}
+  #tab-tasks .stat .k{font-size:11px}#tab-tasks .stat .v{font-size:17px}
+  #tab-tasks .stat-ic,#tab-tasks .page-sub,#tab-tasks .card-bar-left,#tab-media .card-bar-left h3{display:none}
+  #tab-tasks .search-box{flex:1 0 100%;max-width:none}
+  #tab-tasks .filter-sel{flex:1 0 42%;min-width:0}
+  #tab-tasks .filter-bar{gap:6px;margin-bottom:8px}
+  #tab-tasks .date-range{max-width:100%}#tab-tasks .date-range input{min-width:0}
+  #tab-media .filters input[type=search]{flex:1 1 100%}
+  #tab-tasks .card-bar{justify-content:flex-end;margin-bottom:8px}
+  .task-row .actions{gap:3px}.task-row .actions button,.task-row .actions a{padding:6px 8px}
+  #tab-calls td,#tab-calls th{padding:6px;font-size:12px}
+}
 </style>
 </head>
 <body>
@@ -664,33 +753,56 @@
   <aside class="sidebar">
     <nav class="tabs" aria-label="主导航">
       <div class="nav-group">工作台</div>
-      <button class="active" data-t="pool">
+      <button class="active" data-t="home">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-        <span>账号池</span>
+        <span>总览</span>
       </button>
-      <button data-t="cookie">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-        <span>获取 Cookie</span>
+      <button data-t="image">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+        <span>图片创作</span>
       </button>
-
+      <button data-t="video">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+        <span>视频创作</span>
+      </button>
       <div class="nav-group">生成与资产</div>
       <button data-t="tasks">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-        <span>任务记录</span>
+        <span>任务中心</span><small id="navRunning" hidden></small>
       </button>
       <button data-t="media">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
         <span>媒体库</span>
       </button>
-
-      <div class="nav-group">开发与集成</div>
-      <button data-t="play">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
-        <span>接口测试</span>
+      <div class="nav-group">API 管理</div>
+      <button hidden data-t="keys">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 8a5 5 0 1 1 2 3L6 21H3v-4L14 8Z"/></svg>
+        <span>密钥管理</span>
+      </button>
+      <button hidden data-t="calls">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 14h4"/></svg>
+        <span>调用记录</span>
+      </button>
+      <button hidden data-t="usage">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v16h18M8 16v-4M13 16V6M18 16V9"/></svg>
+        <span>用量统计</span>
       </button>
       <button data-t="docs">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         <span>接入文档</span>
+      </button>
+      <div class="nav-group">系统管理</div>
+      <button data-t="pool">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>账号管理</span>
+      </button>
+      <button data-t="cookie">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+        <span>获取 Cookie</span>
+      </button>
+      <button hidden data-t="storage">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 14h18l-3-9H6zM3 14v5h18v-5M7 17h1"/></svg>
+        <span>存储管理</span>
       </button>
       <button data-t="settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -753,8 +865,31 @@
     <button class="notice-close" type="button" aria-label="关闭提示" onclick="this.parentElement.style.display='none'">×</button>
   </div>
 
+  <section class="tab active" id="tab-home">
+    <div class="studio-head"><h1>总览</h1><div class="actions"><button class="ghost" onclick="goTab('image')">图片创作</button><button onclick="goTab('video')">视频创作</button></div></div>
+    <div id="homeMetrics" class="numbers">正在加载任务…</div>
+    <p id="coverage" class="subtle"></p>
+    <div class="card" id="activeArea" hidden><div class="studio-head"><h3>进行中</h3><button class="ghost mini" onclick="showTasks('active')">全部进行中</button></div><div id="activeList"></div></div>
+    <div class="studio-head"><h3>最近生成</h3><button class="ghost mini" onclick="goTab('media')">进入媒体库 →</button></div>
+    <div id="recent" class="recent"></div>
+  </section>
+  <section class="tab" id="tab-usage"><h1>用量统计</h1><div id="usageSummary" class="card">加载中…</div></section>
+  <section class="tab" id="tab-storage"><h1>存储管理</h1><div id="storageInfo" class="card">加载中…</div></section>
+  <section class="tab" id="tab-calls"><h1>调用记录</h1><div class="card">
+    <div class="actions filters" oninput="renderMetrics()">
+      <select id="callScope" aria-label="统计来源" onchange="renderMetrics()"><option value="logs">历史客户端</option><option value="keys">按脱敏标识</option></select>
+      <select id="callSource" aria-label="来源筛选" onchange="renderMetrics()"><option value="">全部来源</option></select>
+      <input id="callDay" type="date" aria-label="调用日期">
+      <input id="callRoute" type="search" placeholder="搜索接口" aria-label="搜索接口">
+      <select id="callStatus" aria-label="HTTP 状态"><option value="">全部状态</option><option value="2">2xx</option><option value="3">3xx</option><option value="4">4xx</option><option value="5">5xx</option></select>
+    </div><p id="callSummary" class="subtle"></p>
+    <p><span id="callHint"></span> <button class="ghost mini" onclick="goTab('keys')">按密钥查看累计调用</button></p>
+    <div class="tblwrap"><table><thead><tr><th>日期</th><th>来源</th><th>接口</th><th>状态</th><th>次数</th></tr></thead><tbody id="callBody"></tbody></table></div>
+  </div></section>
+  <section class="tab" id="tab-keys"></section>
+  <dialog id="taskDialog" class="card"><div class="studio-head"><h3>任务详情</h3><button class="ghost" onclick="$('taskDialog').close()">关闭</button></div><div id="taskDetails"></div></dialog>
   <!-- ==================== 账号池 ==================== -->
-  <section class="tab active" id="tab-pool">
+  <section class="tab" id="tab-pool">
     <div class="page-head">
       <div class="page-head-ic" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
@@ -1096,49 +1231,49 @@
     </div>
   </section>
 
-  <!-- ==================== 任务记录 ==================== -->
+  <!-- ==================== 任务中心 ==================== -->
   <section class="tab" id="tab-tasks">
     <div class="page-head">
       <div class="page-head-ic" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
       </div>
       <div>
-        <h1>任务记录</h1>
-        <p class="page-sub">查看图片与视频生成任务的执行状态、耗时与结果。</p>
+        <h1>任务中心</h1>
+        <p class="page-sub">按创建日期筛选 · 北京时间</p>
       </div>
     </div>
 
     <div class="stats">
-      <div class="stat b">
+      <button type="button" onclick="showTasks('')" class="stat b">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
         </div>
         <div class="stat-body"><div class="k">总任务数</div><div class="v" id="tTotal">0</div></div>
-      </div>
-      <div class="stat g">
+      </button>
+      <button type="button" onclick="showTasks('succeeded')" class="stat g">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
         </div>
         <div class="stat-body"><div class="k">已完成</div><div class="v" id="tDone">0</div></div>
-      </div>
-      <div class="stat c">
+      </button>
+      <button type="button" onclick="showTasks('processing')" class="stat c">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
         </div>
         <div class="stat-body"><div class="k">处理中</div><div class="v" id="tRun">0</div></div>
-      </div>
-      <div class="stat y">
+      </button>
+      <button type="button" onclick="showTasks('queued')" class="stat y">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
         </div>
         <div class="stat-body"><div class="k">排队中</div><div class="v" id="tQueue">0</div></div>
-      </div>
-      <div class="stat r">
+      </button>
+      <button type="button" onclick="showTasks('failed')" class="stat r">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </div>
         <div class="stat-body"><div class="k">失败</div><div class="v" id="tFail">0</div></div>
-      </div>
+      </button>
     </div>
 
     <div class="card">
@@ -1146,7 +1281,7 @@
         <div class="card-bar-left">
           <h3 style="margin:0">
             <svg class="h-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-            生成任务记录 <span class="tag" id="taskCount">0</span>
+            生成记录 <span class="tag" id="taskCount">0</span>
           </h3>
         </div>
         <div class="card-bar-right">
@@ -1157,7 +1292,7 @@
           <button class="danger mini" onclick="clearTasks()">清空全部</button>
         </div>
       </div>
-      <div class="hint">生视频是异步任务，状态会从 queued → processing → succeeded / failed。</div>
+
 
       <div class="filter-bar">
         <div class="search-box">
@@ -1166,6 +1301,9 @@
         </div>
         <select id="taskStatusFilter" class="filter-sel" onchange="onTaskFilterChange()" aria-label="按状态筛选">
           <option value="">状态：全部</option>
+          <option value="active">进行中</option>
+          <option value="today">今日完成</option>
+          <option value="missing">文件已清理</option>
           <option value="succeeded">已完成</option>
           <option value="processing">处理中</option>
           <option value="queued">排队中</option>
@@ -1184,15 +1322,8 @@
         <button type="button" class="ghost mini" id="taskFilterReset" style="display:none" onclick="resetTaskFilters()">重置</button>
       </div>
 
-      <div class="tblwrap"><table>
-        <thead><tr>
-          <th>任务 ID</th><th>类型</th><th>提示词</th><th>状态</th>
-          <th>耗时</th>
-          <th><button type="button" class="th-sort" id="taskSortBtn" onclick="toggleTaskSort()">创建时间 <span id="taskSortArrow">↓</span></button></th>
-          <th>结果 / 错误</th><th>操作</th>
-        </tr></thead>
-        <tbody id="taskBody"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
-      </table></div>
+      <div class="studio-head"><button type="button" class="ghost mini" onclick="toggleTaskSort()">创建时间 <span id="taskSortArrow">↓</span></button></div>
+      <div id="taskBody">加载中…</div>
 
       <div class="pager-bar" id="taskPager">
         <div class="pager-info" id="taskPagerInfo">共 0 条任务</div>
@@ -1240,6 +1371,7 @@
           <button class="ghost mini icon-btn" id="btnSelectAllMedia" onclick="toggleSelectAllMedia()" title="全选" aria-label="全选">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
           </button>
+          <button class="mini" id="downloadSelected" onclick="downloadSelectedMedia()" hidden>下载选中</button>
           <button class="danger mini icon-btn sel-del-btn" id="btnDelSelectedMedia" onclick="delSelectedMedia()" title="删除选中" aria-label="删除选中" style="display:none">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
             <span id="selMediaCount">0</span>
@@ -1247,6 +1379,12 @@
         </div>
       </div>
 
+      <div class="actions filters" oninput="filterMedia()">
+        <input id="mediaSearch" type="search" aria-label="搜索媒体" placeholder="提示词、任务 ID 或文件名">
+        <input id="mediaDay" type="date" aria-label="文件日期（北京时间）">
+        <button class="ghost mini" onclick="resetMedia()">重置</button>
+      </div>
+      <p id="downloadReport" class="subtle" role="status"></p>
       <div class="grid" id="mediaGrid"><div class="empty">加载中…</div></div>
 
       <div class="pager-bar" id="mediaPager">
@@ -1263,35 +1401,25 @@
     </div>
   </section>
 
-  <!-- ==================== 接口测试 ==================== -->
-  <section class="tab" id="tab-play">
-    <div class="card">
-      <h3>在线生图测试 <span class="tag">POST /v1/images/generations</span></h3>
-      <div class="hint">真实调用 muse.ai 生成，图片约 10–30 秒返回。</div>
-      <div class="row">
-        <div style="flex:3"><label>提示词</label>
-          <input type="text" id="imgPrompt" value="一只戴宇航头盔的柴犬，赛博朋克风格，霓虹灯背景"></div>
-        <div style="max-width:140px"><label>比例</label>
-          <select id="imgSize"><option>1:1</option><option>16:9</option><option>9:16</option><option>4:3</option><option>3:4</option></select></div>
-      </div>
-      <div style="margin-top:12px"><button class="primary-lg" id="imgBtn" onclick="runImage()">开始生成图片</button></div>
-      <div class="result" id="imgRes"></div>
+  <section class="tab" id="tab-image">
+    <div class="studio-head"><h1>图片创作</h1><button class="ghost" onclick="showTasks()">任务中心 →</button></div>
+    <div class="card creator">
+      <label for="imgPrompt">提示词</label>
+      <textarea id="imgPrompt" rows="6" placeholder="描述画面、主体、风格和细节…"></textarea>
+      <div class="actions"><label>画幅<select id="imgSize"><option>1:1</option><option>16:9</option><option>9:16</option><option>4:3</option><option>3:4</option></select></label></div>
+      <div class="studio-head"><span class="subtle" id="imgSummary"></span><button id="imgBtn" onclick="submitCreation('image')">开始生成图片</button></div>
     </div>
-
-    <div class="card">
-      <h3>在线生视频测试 <span class="tag">POST /v1/videos</span></h3>
-      <div class="hint">异步任务，一般 60–120 秒完成，页面会自动轮询进度。</div>
-      <div class="row">
-        <div style="flex:3"><label>提示词</label>
-          <input type="text" id="vidPrompt" value="一只橙色小猫在草地上慢慢走动，阳光明媚"></div>
-        <div style="max-width:110px"><label>时长(秒)</label>
-          <input type="number" id="vidDur" value="5" min="1" max="30"></div>
-        <div style="max-width:140px"><label>比例</label>
-          <select id="vidSize"><option>16:9</option><option>9:16</option><option>1:1</option></select></div>
-      </div>
-      <div style="margin-top:12px"><button class="primary-lg" id="vidBtn" onclick="runVideo()">开始生成视频</button></div>
-      <div class="result" id="vidRes"></div>
+    <div class="card" hidden id="imgRes" role="status"></div>
+  </section>
+  <section class="tab" id="tab-video">
+    <div class="studio-head"><h1>视频创作</h1><button class="ghost" onclick="showTasks()">任务中心 →</button></div>
+    <div class="card creator">
+      <label for="vidPrompt">提示词</label>
+      <textarea id="vidPrompt" rows="6" placeholder="描述画面、主体、风格和细节…"></textarea>
+      <div class="actions"><label>时长（4–30 秒）<input type="number" id="vidDur" value="5" min="4" max="30" step="1" required></label><label>画幅<select id="vidSize"><option>16:9</option><option>21:9</option><option>4:3</option><option>1:1</option><option>3:4</option><option>9:16</option></select></label></div>
+      <div class="studio-head"><span class="subtle" id="vidSummary"></span><button id="vidBtn" onclick="submitCreation('video')">开始生成视频</button></div>
     </div>
+    <div class="card" hidden id="vidRes" role="status"></div>
   </section>
 
   <!-- ==================== 接入文档 ==================== -->
@@ -1328,7 +1456,8 @@ curl -X POST <span class="s">"BASE/v1/chat/completions"</span> \
 
 <span class="c"># 流式：加 "stream":true，返回标准 SSE（data: {...} / data: [DONE]）</span></pre>
 
-      <h4>3. 生图（curl）</h4>
+      <h4>3. 生成图片</h4>
+      <p>异步生成可调用 <code>POST /v1/images/tasks</code>，保存返回的 id，再用 <code>GET /v1/images/tasks/{id}</code> 查询。同步调用示例如下。</p>
       <pre class="code"><span class="cp" onclick="cp(this)">复制</span>curl -X POST <span class="s">"BASE/v1/images/generations"</span> \
   -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span> \
   -H <span class="s">"Content-Type: application/json"</span> \
@@ -1337,13 +1466,14 @@ curl -X POST <span class="s">"BASE/v1/chat/completions"</span> \
 <span class="c"># 返回</span>
 {<span class="k">"created"</span>:1790148495,<span class="k">"data"</span>:[{
   <span class="k">"revised_prompt"</span>:<span class="s">"一只戴宇航头盔的柴犬"</span>,
-  <span class="k">"url"</span>:<span class="s">"http://your-server:18610/v1/media/xxxx.webp"</span>,
+  <span class="k">"url"</span>:<span class="s">"BASE/v1/media/xxxx.webp"</span>,
   <span class="k">"kind"</span>:<span class="s">"image"</span>,<span class="k">"bytes"</span>:23860}]}
 
 <span class="c"># url 是完整绝对地址，可直接给下游渲染 / 下载；/v1/media/* 无需鉴权。</span>
 <span class="c"># 想要 base64 就传 "response_format":"b64_json"。</span></pre>
 
-      <h4>4. 生视频（curl，异步）</h4>
+      <h4>4. 生成视频并查询进度</h4>
+      <p>时长为 4–30 秒的整数，画幅支持 21:9、16:9、4:3、1:1、3:4、9:16。创建后保存任务 ID，查询中断时使用同一 ID 继续查询。状态为 completed 时从 result.url 下载成片。</p>
       <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="c"># ① 创建任务</span>
 curl -X POST <span class="s">"BASE/v1/videos"</span> \
   -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span> \
@@ -1353,7 +1483,7 @@ curl -X POST <span class="s">"BASE/v1/videos"</span> \
 
 <span class="c"># ② 轮询结果</span>
 curl <span class="s">"BASE/v1/videos/task_xxx"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span>
-<span class="c"># → {"status":"succeeded","result":{"url":"/v1/media/xxx.mp4"}}</span></pre>
+<span class="c"># → {"status":"completed","result":{"url":"/v1/media/xxx.mp4"}}</span></pre>
 
       <h4>5. Python（openai SDK 兼容）</h4>
       <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="k">from</span> openai <span class="k">import</span> OpenAI
@@ -1372,7 +1502,7 @@ t = requests.post(<span class="s">"BASE/v1/videos"</span>, json={<span class="s"
 <span class="k">while</span> <span class="k">True</span>:
     s = requests.get(<span class="s">f"BASE/v1/videos/{t['id']}"</span>,
                      headers={<span class="s">"Authorization"</span>:<span class="s">"Bearer m2a_..."</span>}).json()
-    <span class="k">if</span> s[<span class="s">"status"</span>] <span class="k">in</span> (<span class="s">"succeeded"</span>,<span class="s">"failed"</span>): <span class="k">break</span>
+    <span class="k">if</span> s[<span class="s">"status"</span>] <span class="k">in</span> (<span class="s">"completed"</span>,<span class="s">"succeeded"</span>,<span class="s">"failed"</span>): <span class="k">break</span>
     time.sleep(<span class="s">5</span>)
 <span class="k">print</span>(s)</pre>
 
@@ -1574,6 +1704,15 @@ function setLang(v){
 }
 /* 整句：中文 → 英文 */
 const I18N_EN = {
+  "总览":"Overview", "图片创作":"Create image", "视频创作":"Create video", "任务中心":"Tasks",
+  "调用记录":"API calls", "用量统计":"Usage", "账号管理":"Accounts", "存储管理":"Storage",
+  "密钥管理":"API keys", "最近生成":"Recent works", "进行中":"In progress", "今日完成":"Completed today",
+  "失败待处理":"Failed", "进入媒体库 →":"Media library →", "任务中心 →":"Tasks →", "带回创作":"Reuse",
+  "任务详情":"Task details", "详情":"Details", "画幅":"Aspect ratio", "播放":"Play", "预览":"Preview",
+  "文件已清理":"File removed", "继续查看":"Track task", "立即查询":"Check now", "全部进行中":"All active tasks",
+  "查询暂时中断":"Temporarily offline", "时长（4–30 秒）":"Duration (4–30 s)", "未关联任务":"No linked task",
+  "描述画面、主体、风格和细节…":"Describe the subject, scene, style and details…",
+  "提示词、任务 ID 或文件名":"Prompt, task ID or file name", "清理时间未知":"Cleanup time unknown",
   "排队与生成时限": "Queue and generation timeouts",
   "排队不占用生成时限。任务获得并发槽位和账号后开始计算生成时间；重试时等待账号也不计入。": "Queue time does not consume the generation budget. Execution starts after acquiring a slot and account; retry account waits are excluded too.",
   "独立排队时限（秒，0 为不限）": "Separate queue timeout (seconds; 0 = unlimited)",
@@ -2335,7 +2474,7 @@ async function api(path, opts){
     else if (r.ok && data) setAuth(true);
   }
   if (r.status === 401){
-    throw new Error('API Key 未填写或填写错误');
+    throw Object.assign(new Error('API Key 未填写或填写错误'), {status:r.status});
   }
   if (!r.ok) {
     let msg = '';
@@ -2361,7 +2500,7 @@ async function api(path, opts){
       };
       msg = statusHints[r.status] || ('服务返回了无法解析的响应 (HTTP ' + r.status + ')，请稍后重试或查看服务器日志');
     }
-    throw new Error(msg || ('HTTP ' + r.status));
+    throw Object.assign(new Error(msg || ('HTTP ' + r.status)), {status:r.status});
   }
   return data;
 }
@@ -2378,9 +2517,7 @@ function fmtBytes(n){
 }
 function fmtTime(ts){
   if (!ts) return '—';
-  const d = new Date(ts * 1000);
-  const p = n => String(n).padStart(2,'0');
-  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return new Date((Number(ts)+28800)*1000).toISOString().slice(0,19).replace('T',' ');
 }
 function ago(ts){
   if (!ts) return '从未';
@@ -2397,6 +2534,8 @@ function cp(el){
 
 /* ================= 页签 ================= */
 function goTab(name){
+  if (name === 'play') name = 'image';
+  if (!/^[a-z-]+$/.test(name)) return;
   const b = document.querySelector(`nav.tabs button[data-t="${name}"]`);
   if (b) b.click();
 }
@@ -2421,8 +2560,7 @@ document.querySelectorAll('nav.tabs button').forEach(b => {
     document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
     b.classList.add('active');
     $('tab-' + b.dataset.t).classList.add('active');
-    if (b.dataset.t === 'tasks') loadTasks();
-    if (b.dataset.t === 'media') loadMedia();
+    onStudioPage(b);
     if (b.dataset.t === 'cookie') $('cmdText').textContent = buildCmd($('inBase').value);
   };
 });
@@ -2958,7 +3096,7 @@ let taskPageSize = 20;
 let taskSortDesc = true;
 
 function _normTaskStatus(st){
-  if (st === 'completed' || st === 'succeeded') return 'succeeded';
+  if (st === 'completed' || ['succeeded','success','done'].includes(st)) return 'succeeded';
   if (st === 'processing' || st === 'running') return 'processing';
   if (st === 'queued' || st === 'pending') return 'queued';
   if (st === 'failed' || st === 'error') return 'failed';
@@ -2987,14 +3125,14 @@ function getFilteredTasks(){
   const kind = $('taskKindFilter')?.value || '';
   const dFrom = $('taskDateFrom')?.value || '';
   const dTo = $('taskDateTo')?.value || '';
-  const fromTs = dFrom ? new Date(dFrom + 'T00:00:00').getTime() / 1000 : 0;
-  const toTs = dTo ? new Date(dTo + 'T23:59:59').getTime() / 1000 : 0;
+  const fromTs = dFrom ? new Date(dFrom + 'T00:00:00+08:00').getTime() / 1000 : 0;
+  const toTs = dTo ? new Date(dTo + 'T23:59:59.999+08:00').getTime() / 1000 : 0;
 
   const hasFilter = !!(q || st || kind || dFrom || dTo);
   if ($('taskFilterReset')) $('taskFilterReset').style.display = hasFilter ? '' : 'none';
 
   const list = allTasks.filter(item => {
-    if (st && _normTaskStatus(item.status) !== st) return false;
+    if (!matchStatus(item,st)) return false;
     if (kind && (item.kind || '') !== kind) return false;
     if (fromTs && (item.created_at || 0) < fromTs) return false;
     if (toTs && (item.created_at || 0) > toTs) return false;
@@ -3042,41 +3180,9 @@ function renderTasks(){
     $('taskPagerBtns').innerHTML = btns.join('');
   }
 
-  if (!allTasks.length){
-    $('taskBody').innerHTML = '<tr><td colspan="8" class="empty">暂无任务记录</td></tr>';
-    return;
-  }
-  if (!slice.length){
-    $('taskBody').innerHTML = '<tr><td colspan="8" class="empty">没有符合筛选条件的任务</td></tr>';
-    return;
-  }
-
-  $('taskBody').innerHTML = slice.map(item => {
-    const norm = _normTaskStatus(item.status);
-    const cls = norm === 'succeeded' ? 'ok' : norm === 'failed' ? 'bad'
-              : norm === 'processing' ? 'info' : 'warn';
-    const accountLabel = accounts.find(a => a.id === item.account)?.label;
-    const accountText = accountLabel ? accountLabel + ' (' + item.account + ')' : item.account;
-    let out = '—';
-    if (item.result && item.result.url){
-      out = `<a class="task-res-link" href="${esc(item.result.url)}" target="_blank">查看结果 ↗</a>${item.result.bytes ? ` <span class="mono">${fmtBytes(item.result.bytes)}</span>` : ''}`;
-    } else if (item.error){
-      out = `<span style="color:var(--bad)">${esc(item.error).slice(0,120)}</span>`;
-    }
-    const kindBadge = item.kind === 'video'
-      ? '<span class="badge info">视频</span>'
-      : '<span class="badge purple">图片</span>';
-    return `<tr>
-      <td class="mono"><b style="color:var(--text)">${esc(item.id)}</b>${item.account ? `<br><small>${esc(accountText)} · #${item.attempt || 1}</small>` : ''}</td>
-      <td>${kindBadge}</td>
-      <td><span class="ellip" title="${esc(item.prompt)}">${esc(item.prompt)}</span></td>
-      <td><span class="badge ${cls}">${esc(item.status)}</span></td>
-      <td class="mono">${taskDuration(item)}</td>
-      <td class="mono">${fmtTime(item.created_at)}</td>
-      <td>${out}</td>
-      <td><button class="danger mini icon-btn" onclick="delTask('${item.id}')" title="删除" aria-label="删除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button></td>
-    </tr>`;
-  }).join('');
+  const empty = allTasks.length ? '没有符合筛选条件的任务' : '暂无任务记录';
+  const notice = taskError && allTasks.length ? '<p class="problem">查询暂时中断 · 显示上次结果，将自动重试</p>' : '';
+  $('taskBody').innerHTML = notice + (slice.map(taskRow).join('') || taskError || empty);
 }
 
 function onTaskFilterChange(){ taskPage = 1; renderTasks(); }
@@ -3097,17 +3203,6 @@ function onTaskPageSizeChange(){
   renderTasks();
 }
 
-async function loadTasks(){
-  try{
-    const d = await api('/admin/tasks?limit=200');
-    allTasks = d.tasks || [];
-    $('taskCount').textContent = allTasks.length;
-    updateTaskStats(allTasks);
-    renderTasks();
-  }catch(e){
-    $('taskBody').innerHTML = `<tr><td colspan="8" class="empty">加载失败：${esc(e.message)}</td></tr>`;
-  }
-}
 async function delTask(id){
   try{ await api('/admin/tasks/' + id, {method:'DELETE'}); loadTasks(); }
   catch(e){ toast('删除失败：' + e.message, 'bad'); }
@@ -3148,10 +3243,18 @@ $('mediaDialog').addEventListener('click', e => {
 });
 
 function openMediaPreview(name){
-  const media = _allMedia.find(m => m.name === name && m.kind === 'video');
+  const media = _allMedia.find(m => m.name === name);
   if (!media) return;
   releaseMediaPlayer();
   $('mediaPreviewTitle').textContent = name;
+  if (media.kind === 'image'){
+    const img = new Image();
+    img.src = media.url;
+    img.alt = media.name;
+    $('mediaPlayer').append(img);
+    $('mediaDialog').showModal();
+    return;
+  }
   const video = document.createElement('video');
   video.controls = true;
   video.playsInline = true;
@@ -3170,9 +3273,109 @@ $('mediaGrid').addEventListener('click', e => {
   openMediaPreview(trigger.closest('.tile').dataset.name);
 });
 
+function filterMedia(){
+  _mediaPage = 1;
+  _selectedMedia.clear();
+  renderMedia();
+}
+function resetMedia(){
+  $('mediaSearch').value = '';
+  $('mediaDay').value = '';
+  setMediaKind('');
+}
 function getFilteredMedia(){
-  if (!_mediaKind) return _allMedia;
-  return _allMedia.filter(m => m.kind === _mediaKind);
+  const query = $('mediaSearch').value.toLowerCase().trim();
+  const date = $('mediaDay').value;
+  return _allMedia.filter(m=>{
+    if (_mediaKind && m.kind !== _mediaKind) return false;
+    if (date && day(m.mtime) !== date) return false;
+    const task = tasksByFile.get(m.name);
+    return [m.name, task?.prompt, task?.id].join(' ').toLowerCase().includes(query);
+  });
+}
+// Stored ZIP entries keep already compressed videos intact and require one browser download.
+const zipCrcTable = Uint32Array.from({length:256}, (_, index)=>{
+  let value = index;
+  for (let bit=0;bit<8;bit++) value = (value>>>1) ^ ((value&1) ? 0xedb88320 : 0);
+  return value;
+});
+async function zipEntry(blob, media, offset){
+  const name = new TextEncoder().encode(media.name);
+  let crc = 0xffffffff;
+  for (let start=0;start<blob.size;start+=1048576){
+    const chunk = new Uint8Array(await blob.slice(start,start+1048576).arrayBuffer());
+    for (const byte of chunk) crc = zipCrcTable[(crc^byte)&255] ^ (crc>>>8);
+  }
+  const time = new Date((media.mtime+28800)*1000);
+  const local = new DataView(new ArrayBuffer(30));
+  local.setUint32(0,0x04034b50,true);
+  local.setUint16(4,20,true);
+  local.setUint16(6,0x800,true);
+  local.setUint16(10,(time.getUTCHours()<<11) | (time.getUTCMinutes()<<5) | (time.getUTCSeconds()>>1),true);
+  local.setUint16(12,((time.getUTCFullYear()-1980)<<9) | ((time.getUTCMonth()+1)<<5) | time.getUTCDate(),true);
+  local.setUint32(14,~crc,true);
+  local.setUint32(18,blob.size,true);
+  local.setUint32(22,blob.size,true);
+  local.setUint16(26,name.length,true);
+  const central = new DataView(new ArrayBuffer(46));
+  central.setUint32(0,0x02014b50,true);
+  central.setUint16(4,20,true);
+  new Uint8Array(central.buffer,6,26).set(new Uint8Array(local.buffer,4));
+  central.setUint32(42,offset,true);
+  return {body:new Blob([local,name,blob]), index:new Blob([central,name])};
+}
+function saveArchive(entries,offset){
+  const directory = new Blob(entries.map(entry=>entry.index));
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0,0x06054b50,true);
+  end.setUint16(8,entries.length,true);
+  end.setUint16(10,entries.length,true);
+  end.setUint32(12,directory.size,true);
+  end.setUint32(16,offset,true);
+  const file = new Blob([...entries.map(entry=>entry.body),directory,end],{type:'application/zip'});
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = 'muse-'+Date.now()+'.zip';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+}
+async function downloadSelectedMedia(){
+  const names = [..._selectedMedia];
+  const button = $('downloadSelected');
+  button.disabled = true;
+  const report = $('downloadReport');
+  report.replaceChildren();
+  const entries = [];
+  let offset = 0;
+  try {
+    for (const name of names){
+      const row = document.createElement('div');
+      row.textContent = name+' · 正在读取…';
+      report.append(row);
+      try {
+        const media = mediaByName.get(name);
+        if (entries.length>=65535 || offset+media.bytes+1024>=2**32){
+          row.textContent = name+' · 超出 ZIP 容量，请分批选择';
+          continue;
+        }
+        const response = await fetch(media.url,{signal:AbortSignal.timeout(120000)});
+        if (!response.ok || response.headers.get('content-type')?.includes('text/html')) throw new Error();
+        const blob = await response.blob();
+        if (!blob.size || blob.size !== media.bytes) throw new Error();
+        const entry = await zipEntry(blob,media,offset);
+        entries.push(entry);
+        offset += entry.body.size;
+        row.textContent = name+' · 已加入 ZIP';
+      } catch {
+        row.textContent = name+' · 下载失败，请检查文件后重试';
+      }
+    }
+    if (entries.length) saveArchive(entries,offset);
+  } catch {
+    report.append('打包失败，请分批选择');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function updateMediaSelectionUI(){
@@ -3183,6 +3386,8 @@ function updateMediaSelectionUI(){
   const btnDel = $('btnDelSelectedMedia');
   const countEl = $('selMediaCount');
 
+  $('downloadSelected').hidden = !count;
+  $('downloadSelected').textContent = '下载选中 ('+count+')';
   if (countEl) countEl.textContent = count;
   if (btnDel) {
     btnDel.style.display = count > 0 ? 'inline-flex' : 'none';
@@ -3232,6 +3437,7 @@ function toggleSelectAllMedia(){
 
 function setMediaKind(kind){
   _mediaKind = kind;
+  _selectedMedia.clear();
   _mediaPage = 1;
   document.querySelectorAll('.media-seg .seg-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.mkind === kind);
@@ -3286,13 +3492,14 @@ function renderMedia(){
   }
 
   $('mediaGrid').innerHTML = slice.map(m => {
+    const task = tasksByFile.get(m.name);
     const isSel = _selectedMedia.has(m.name);
     const kindLabel = m.kind === 'video' ? '视频' : '图片';
     const openTip = m.kind === 'video' ? '播放视频' : '打开';
     return `
     <div class="tile ${isSel ? 'selected' : ''}" data-name="${esc(m.name)}">
       <label class="check-tag" title="勾选以批量操作" onclick="event.stopPropagation()">
-        <input type="checkbox" class="tile-check" ${isSel ? 'checked' : ''} onchange="toggleMediaSelect('${esc(m.name)}')">
+        <input type="checkbox" class="tile-check" ${isSel ? 'checked' : ''} onchange="toggleMediaSelect(this.closest('.tile').dataset.name)">
       </label>
       <span class="tile-kind ${m.kind === 'video' ? 'is-vid' : 'is-img'}">${kindLabel}</span>
       ${m.kind === 'video'
@@ -3300,18 +3507,22 @@ function renderMedia(){
             ${m.thumbnail_url ? `<img src="${esc(m.thumbnail_url)}" loading="lazy" decoding="async" alt="" onerror="this.hidden=true">` : ''}
             <span class="play-icon" aria-hidden="true">▶</span>
           </button>`
-        : `<div class="thumb"><img src="${esc(m.url)}" loading="lazy" alt=""></div>`}
+        : `<button class="thumb" data-preview="${esc(m.name)}" aria-label="预览图片"><img src="${esc(m.url)}" loading="lazy" alt=""></button>`}
       <div class="meta">
         <div class="nm" title="${esc(m.name)}">${esc(m.name)}</div>
         <div style="margin-top:3px">${fmtBytes(m.bytes)} · ${fmtTime(m.mtime)}</div>
+        <div class="clamp" data-no-i18n>${esc(task?.prompt || '未关联任务')}</div>
+        <div>${cleanupTime(m)}</div>
         <div class="ac">
+          <button class="ghost mini" data-copy-url="${esc(m.url)}">复制链接</button>
+          ${task ? `<button class="ghost mini" data-id="${esc(task.id)}" data-detail>详情</button>` : ''}
           <a class="tile-ic-btn info" href="${esc(m.url)}" target="_blank" ${m.kind === 'video' ? 'data-play-video' : ''} title="${openTip}" aria-label="${openTip}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </a>
           <a class="tile-ic-btn" href="${esc(m.url)}" download title="下载" aria-label="下载">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           </a>
-          <button type="button" class="tile-ic-btn danger" onclick="delSingleMedia('${esc(m.name)}')" title="删除" aria-label="删除">
+          <button type="button" class="tile-ic-btn danger" onclick="delSingleMedia(this.closest('.tile').dataset.name)" title="删除" aria-label="删除">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
           </button>
         </div>
@@ -3365,96 +3576,522 @@ async function delSelectedMedia(){
   }
 }
 
-async function loadMedia(){
-  closeMediaPreview();
-  try{
-    const d = await api('/admin/media');
-    const ms = d.media || [];
-    _allMedia = ms;
-    const validNames = new Set(ms.map(m => m.name));
-    for (const name of Array.from(_selectedMedia)) {
-      if (!validNames.has(name)) _selectedMedia.delete(name);
-    }
-    $('mediaCount').textContent = ms.length;
-    $('sMedia').textContent = ms.length;
-    renderMedia();
-  }catch(e){ $('mediaGrid').innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; }
-}
-
-/* ================= 在线测试 ================= */
-async function runImage(){
-  const btn = $('imgBtn'), box = $('imgRes');
-  const prompt = $('imgPrompt').value.trim();
-  if (!prompt) return toast('请输入提示词', 'warn');
-  btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…';
-  box.className = 'result show';
-  box.innerHTML = '<span class="spin"></span>正在提交图片任务，生成期间会持续查询状态…';
-  const t0 = Date.now();
-  try{
-    let r = await api('/v1/images/tasks', {method:'POST',
-      body: JSON.stringify({prompt, size: $('imgSize').value, timeout:600})});
-    const taskId = r.id;
-    const deadline = Date.now() + 15 * 60 * 1000;
-    let failures = 0;
-    while (r.status !== 'completed') {
-      if (Date.now() >= deadline) throw new Error('等待超过 15 分钟，请在任务记录查看结果，勿重复提交');
-      if (r.status === 'failed') throw new Error(r.error || '图片生成失败');
-      box.textContent = `任务 ${taskId} · ${r.status} · 已等待 ${Math.floor((Date.now()-t0)/1000)} 秒`;
-      await new Promise(resolve => setTimeout(resolve, 3000));
-      try {
-        r = await api('/v1/images/tasks/' + encodeURIComponent(taskId));
-        failures = 0;
-      } catch (e) {
-        if (++failures >= 6) throw new Error('状态查询暂时失败，请在任务记录查看，勿重复提交');
-      }
-    }
-    const it = r.data[0];
-    box.innerHTML = `<b style="color:var(--ok)">✓ 生成成功</b>
-      <span class="mono" style="color:var(--muted);margin-left:10px">${((Date.now()-t0)/1000).toFixed(1)}s · ${fmtBytes(it.bytes)}</span>
-      <img src="${esc(it.url)}" alt="">
-      <pre class="out">${esc(JSON.stringify(r, null, 2))}</pre>`;
-    loadMedia();
-  }catch(e){
-    box.innerHTML = `<b style="color:var(--bad)">✗ 生成失败</b><pre class="out">${esc(e.message)}</pre>`;
-  }finally{ btn.disabled = false; btn.textContent = '开始生成图片'; }
-}
-
-async function runVideo(){
-  const btn = $('vidBtn'), box = $('vidRes');
-  const prompt = $('vidPrompt').value.trim();
-  if (!prompt) return toast('请输入提示词', 'warn');
-  btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…';
-  box.className = 'result show';
-  box.innerHTML = '<span class="spin"></span>正在创建视频任务…';
-  const t0 = Date.now();
-  try{
-    const t = await api('/v1/videos', {method:'POST', body: JSON.stringify({
-      prompt, duration: parseInt($('vidDur').value) || 5, size: $('vidSize').value})});
-    const tick = async () => {
-      const s = await api('/v1/videos/' + t.id);
-      const el = ((Date.now()-t0)/1000).toFixed(0);
-      if (s.status === 'succeeded' || s.status === 'completed'){
-        const vurl = (s.result && s.result.url) || s.url || '';
-        const vbytes = (s.result && s.result.bytes) || 0;
-        box.innerHTML = `<b style="color:var(--ok)">✓ 生成成功</b>
-          <span class="mono" style="color:var(--muted);margin-left:10px">${el}s · ${fmtBytes(vbytes)}</span>
-          <video src="${esc(vurl)}" controls playsinline></video>
-          <pre class="out">${esc(JSON.stringify(s, null, 2))}</pre>`;
-        btn.disabled = false; btn.textContent = '开始生成视频';
-        loadMedia(); loadTasks();
-      }else if (s.status === 'failed'){
-        box.innerHTML = `<b style="color:var(--bad)">✗ 生成失败</b><pre class="out">${esc(s.error||'')}</pre>`;
-        btn.disabled = false; btn.textContent = '开始生成视频';
-      }else{
-        box.innerHTML = `<span class="spin"></span>任务 ${esc(s.status)} · 已等待 ${el}s（视频通常 60–120 秒）…`;
-        setTimeout(tick, 4000);
-      }
-    };
-    tick();
-  }catch(e){
-    box.innerHTML = `<b style="color:var(--bad)">✗ 创建任务失败</b><pre class="out">${esc(e.message)}</pre>`;
-    btn.disabled = false; btn.textContent = '开始生成视频';
+function loadMedia(){return loadTasks();}
+function syncMediaSelection(){
+  for (const name of _selectedMedia){
+    if (!mediaByName.has(name)) _selectedMedia.delete(name);
   }
+  $('mediaCount').textContent = _allMedia.length;
+  $('sMedia').textContent = _allMedia.length;
+}
+
+const creators = {image:'img', video:'vid'};
+const watches = new Map();
+const creationPaths = {image:'/v1/images/tasks', video:'/v1/videos'};
+
+function readStudio(key){
+  try { return JSON.parse(localStorage.getItem('studio.' + key)); }
+  catch { return null; }
+}
+function saveStudio(key, value){
+  try { localStorage.setItem('studio.' + key, JSON.stringify(value)); }
+  catch { toast('本机存储不可用，请在任务中心查看进度','warn'); }
+}
+function draft(kind){
+  const key = creators[kind];
+  const data = {prompt:$(key+'Prompt').value, size:$(key+'Size').value};
+  if (kind === 'video') data.duration = $('vidDur').value;
+  return data;
+}
+function validDuration(value){
+  const seconds = Number(value);
+  return Number.isInteger(seconds) && seconds >= 4 && seconds <= 30;
+}
+function updateDraft(kind){
+  const data = draft(kind);
+  saveStudio('draft.'+kind, data);
+  const duration = validDuration(data.duration) ? Number(data.duration)+' 秒' : '请输入 4–30 的整数';
+  $(creators[kind]+'Summary').textContent = kind === 'video' ? '视频 · '+data.size+' · '+duration : '图片 · '+data.size;
+}
+function fillDraft(kind, data){
+  const key = creators[kind];
+  $(key+'Prompt').value = data.prompt || '';
+  const size = $(key+'Size');
+  if ([...size.options].some(o => o.value === data.size)) size.value = data.size;
+  if (kind === 'video') $('vidDur').value = data.duration ?? 5;
+  updateDraft(kind);
+}
+function initCreators(){
+  for (const [kind,key] of Object.entries(creators)){
+    fillDraft(kind, readStudio('draft.'+kind) || {});
+    $('tab-'+kind).addEventListener('input', () => updateDraft(kind));
+    const last = readStudio('last.'+kind);
+    if (last?.id) watchCreation(kind, last);
+    else if (last?.unknown) creationUnknown(kind);
+  }
+}
+function creationUnknown(kind){
+  const key = creators[kind];
+  const box = $(key+'Res');
+  box.hidden = false;
+  box.innerHTML = `提交结果未知，请先核对任务，避免重复生成。 <button onclick="showTasks()">查看任务中心</button>
+    <button class="ghost" onclick="unlockCreation('${kind}')">已核对，允许重新提交</button>`;
+  $(key+'Btn').disabled = true;
+}
+function unlockCreation(kind){
+  saveStudio('last.'+kind, null);
+  $(creators[kind]+'Btn').disabled = false;
+  $(creators[kind]+'Res').hidden = true;
+}
+async function submitCreation(kind){
+  const key = creators[kind];
+  const btn = $(key+'Btn');
+  if (btn.disabled) return;
+  const data = draft(kind);
+  data.prompt = data.prompt.trim();
+  if (!data.prompt) return toast('请输入提示词','warn');
+  if (kind === 'video'){
+    if (!validDuration(data.duration)) return toast('时长须为 4–30 秒的整数','warn');
+    data.duration = Number(data.duration);
+  } else data.timeout = 600;
+  if (!data.size) return toast('请选择画幅','warn');
+  watches.delete(kind);
+  btn.disabled = true;
+  const box = $(key+'Res');
+  box.hidden = false;
+  box.textContent = '正在提交…';
+  saveStudio('last.'+kind,{unknown:true});
+  let task;
+  try {
+    task = await api(creationPaths[kind], {method:'POST',body:JSON.stringify(data),signal:AbortSignal.timeout(60000)});
+    if (!task?.id) throw new Error();
+  } catch (e){
+    if (![400,401,403,413,422,429].includes(e.status)) return creationUnknown(kind);
+    saveStudio('last.'+kind,null);
+    box.textContent = '提交失败 · '+safeError(e.message);
+    btn.disabled = false;
+    return;
+  }
+  const last = {id:task.id, size:data.size, duration:data.duration};
+  saveStudio('last.'+kind,last);
+  saveStudio('params.'+task.id,last);
+  watchCreation(kind,last);
+}
+function watchCreation(kind,last){
+  clearTimeout(watches.get(kind)?.timer);
+  const state = {kind, id:last.id, failures:0};
+  watches.set(kind,state);
+  $(creators[kind]+'Btn').disabled = true;
+  checkCreation(kind);
+}
+function renderCreation(state){
+  const box = $(creators[state.kind]+'Res');
+  box.hidden = false;
+  const task = allTasks.find(t => t.id === state.id) || state.task;
+  const retry = `<button class="ghost mini" onclick="checkCreation('${state.kind}')">立即查询</button>`;
+  let notice = '';
+  if (state.stopped) notice = state.stopped + ' ' + retry;
+  else if (state.failures) notice = '查询暂时中断 · '+fmtTime(state.next/1000).slice(11)+' 再查 '+retry;
+  else if (!state.done) notice = '正在查询… '+retry;
+  box.innerHTML = notice + (task ? taskRow(task) : '');
+}
+async function checkCreation(kind){
+  const state = watches.get(kind);
+  if (!state || state.busy || state.done) return;
+  $(creators[kind]+'Btn').disabled = true;
+  clearTimeout(state.timer);
+  state.busy = true;
+  state.stopped = '';
+  renderCreation(state);
+  let delay = 4000;
+  try {
+    const task = await api(creationPaths[kind]+'/'+encodeURIComponent(state.id), {signal:AbortSignal.timeout(16000)});
+    if (task?.id !== state.id || !task.status) throw new Error();
+    state.task = task;
+    state.failures = 0;
+    state.done = ['succeeded','failed'].includes(_normTaskStatus(task.status));
+    mergeTask(task);
+    if (state.done){
+      const pending = loadTasks();
+      if (pending && task.result?.filename && !mediaByName.has(task.result.filename)){
+        pending.then(()=>{if (!mediaByName.has(task.result.filename)) loadTasks();});
+      }
+    }
+  } catch (e){
+    if ([401,403,404].includes(e.status)){
+      state.stopped = e.status === 404 ? '任务记录已移除' : '无权查看，请核对登录状态';
+    } else {
+      state.failures++;
+      delay = Math.min(60000, 4000 * 2 ** (state.failures-1));
+    }
+  } finally {
+    state.busy = false;
+    state.next = Date.now()+delay;
+    $(creators[kind]+'Btn').disabled = !(state.done || state.stopped);
+    if (!state.done && !state.stopped) state.timer = setTimeout(() => checkCreation(kind), delay);
+    renderCreation(state);
+  }
+}
+
+let metrics;
+let keyStats;
+async function loadKeyStats(){
+  try {
+    const response = await fetch('/console/call-sources.json',{cache:'no-store',signal:AbortSignal.timeout(7000)});
+    if (!response.ok) throw new Error();
+    keyStats = await response.json();
+  } catch { keyStats = null; }
+  renderMetrics();
+}
+async function loadMetrics(){
+  if (!navButton('video-latency')) return;
+  try {
+    const response = await fetch('/console/console-metrics.json',{cache:'no-store',signal:AbortSignal.timeout(7000)});
+    if (!response.ok) throw new Error();
+    metrics = await response.json();
+    for (const page of ['usage','calls','storage']) navButton(page).hidden = false;
+    renderMetrics();
+  } catch {
+    for (const id of ['usageSummary','storageInfo','callSummary']) $(id).textContent = '统计暂时不可用';
+  }
+}
+function cleanupTime(media){
+  const rule = metrics?.cleanup;
+  if (!rule || !/^[0-9a-f]{32}\.(mp4|mov|webm|jpg|jpeg|webp|png|gif|heic|heif|avif)$/i.test(media.name)) return '清理时间未知';
+  let tick = rule.next;
+  const period = rule.days*86400;
+  if (tick <= media.mtime+period) tick += period;
+  return '最早清理 '+fmtTime(tick).slice(0,16);
+}
+function renderMetrics(){
+  if (!metrics) return;
+  const calls = metrics.calls;
+  const total = rows => rows.reduce((n,r)=>n+r.count,0);
+  const rate = (n,d)=> d ? (100*n/d).toFixed(1)+'%' : '未知';
+  const success = allTasks.filter(t=>matchStatus(t,'succeeded'));
+  const failed = allTasks.filter(t=>matchStatus(t,'failed'));
+  const videos = [...latency.values()].filter(t=>t.status==='completed' && Number.isFinite(t.seconds));
+  const coverage = `北京时间 · ${calls.at(-1)?.day || '暂无调用'} 至 ${fmtTime(metrics.asOf)} · 当前日志最近 32 MiB 内的模型与任务接口`;
+  $('usageSummary').innerHTML = `<h3>任务 · 当前保留记录</h3><p>${allTasks.length} 条任务 · 成功 ${success.length} · 失败 ${failed.length} · 终态成功率 ${rate(success.length,success.length+failed.length)}</p>
+    <p>已测成片 ${secondsText(videos.reduce((n,r)=>n+r.seconds,0))} · ${videos.length} 条视频</p>
+    <h3>HTTP 调用</h3><p>共 ${total(calls)} 次 · 其中任务查询 ${total(calls.filter(r=>r.route.endsWith('/{id}')))} 次 · HTTP 2xx 占比 ${rate(total(calls.filter(r=>r.status>=200 && r.status<300)),total(calls))}</p>
+    <p class="subtle">${coverage}</p><button onclick="goTab('calls')">查看调用记录</button>`;
+  const keyed = $('callScope').value === 'keys';
+  const items = keyed ? (keyStats?.rows || []) : calls;
+  const select = $('callSource');
+  const sources = [...new Set(items.map(r=>r.client || '未知'))].sort();
+  if (select.dataset.keys !== JSON.stringify(sources)){
+    const saved = select.value;
+    select.replaceChildren(new Option('全部来源',''),...sources.map(v=>new Option(v,v)));
+    if (sources.includes(saved)) select.value = saved;
+    select.dataset.keys = JSON.stringify(sources);
+  }
+  $('callHint').textContent = keyed ? '同一标识可由多个应用共用。' : '历史客户端按请求声明归类，无法确定具体应用。';
+  const range = keyed ? (keyStats ? '北京时间 · 从 '+fmtTime(keyStats.since)+' 起 · 最长保留 7 天，服务重启后重新计数' : '按标识统计暂时不可用') : coverage;
+  const rows = items.filter(r=>(!select.value || r.client===select.value) && (!$('callDay').value || r.day===$('callDay').value) && r.route.includes($('callRoute').value.trim()) && String(r.status).startsWith($('callStatus').value));
+  $('callSummary').textContent = range+' · 筛选结果 '+total(rows)+' 次';
+  $('callBody').innerHTML = rows.map(r=>`<tr><td>${esc(r.day)}</td><td>${esc(r.client || '未知')}</td><td>${esc(r.route)}</td><td>${r.status}</td><td>${r.count}</td></tr>`).join('') || '<tr><td colspan="5">暂无符合条件的调用</td></tr>';
+  const gib = bytes => (bytes / 2**30).toFixed(1)+' GiB';
+  function disk(label, d){
+    const available = `<strong>剩余可用 ${gib(d.free)}</strong> · 总容量 ${gib(d.total)}`;
+    if (!Number.isFinite(d.used)) return `<h3>${label}</h3><p>${available}</p>`;
+    const reserved = Math.max(0,d.total-d.used-d.free);
+    const percent = Math.ceil(100*d.used/(d.used+d.free || 1));
+    return `<h3>${label} · 已用 ${percent}%</h3>
+      <progress aria-label="${label}使用率" value="${percent}" max="100" style="width:100%;height:12px;accent-color:var(--accent)"></progress>
+      <p>已用 ${gib(d.used)} · ${available}${reserved ? ' · 文件系统预留 '+gib(reserved) : ''}</p>`;
+  }
+  const cleanup = metrics.cleanup;
+  $('storageInfo').innerHTML = `${disk('系统盘',metrics.system)}${disk('数据盘',metrics.data)}
+    <h3>媒体占用</h3><p>${mediaReady ? fmtBytes(_allMedia.reduce((n,m)=>n+m.bytes,0))+' · '+_allMedia.length+' 个文件' : '未知'}</p>
+    <h3>自动清理</h3><p>${cleanup?`每 3 天清理一次，保留最近 72 小时的生成文件。上次执行 ${cleanup.last}，下次预计 ${fmtTime(cleanup.next)}。`:'清理时间未知'}</p>
+    <p class="subtle">北京时间 · 更新于 ${fmtTime(metrics.asOf)}</p><button onclick="goTab('media')">查看媒体库</button>`;
+}
+
+let latency = new Map();
+let mediaReady = false;
+let mediaError = '';
+let taskError = '';
+let loadingTasks;
+let mediaByName = new Map();
+let tasksByFile = new Map();
+const boardPath = '/console/video-latency';
+function activePage(){ return document.querySelector('nav.tabs button.active')?.dataset.t; }
+function navButton(name){return [...document.querySelectorAll('nav.tabs button')].find(b => b.dataset.t === name);}
+function onStudioPage(button){
+  const page = button.dataset.t;
+  saveStudio('page',page);
+  if (location.hash !== '#'+page) history.replaceState(null,'','#'+page);
+  button.scrollIntoView({block:'nearest',inline:'nearest'});
+  window.scrollTo(0,0);
+  if (page === 'calls') loadKeyStats();
+  if (page === 'media' && mediaReady) renderMedia();
+  if (['home','media','tasks','usage'].includes(page)) loadTasks();
+}
+function restorePage(){
+  const hash = location.hash.slice(1).replace(/^(tab[-=]|\/)/,'');
+  for (let name of [hash, new URLSearchParams(location.search).get('tab'), readStudio('page'),'home']){
+    if (name === 'play') name = 'image';
+    const button = navButton(name);
+    if (button && !button.hidden) return button.click();
+  }
+}
+function startStudio(){
+  initCreators();
+  document.querySelectorAll('#tab-docs .s').forEach(el=>{
+    el.textContent = el.textContent.replaceAll('BASE/v1',location.origin+'/v1');
+  });
+  window.addEventListener('hashchange',restorePage);
+  window.addEventListener('online',()=>{
+    for (const kind of watches.keys()) checkCreation(kind);
+    loadTasks();
+  });
+  window.addEventListener('DOMContentLoaded',()=>{
+    if ($('m2aKeysPanel')){
+      $('tab-keys').append($('m2aKeysPanel'));
+      navButton('keys').hidden = false;
+    }
+    const target = location.hash.slice(1) || readStudio('page');
+    const stats = loadMetrics();
+    if (['calls','usage','storage'].includes(target) || new URLSearchParams(location.search).has('tab')) stats.then(restorePage);
+    else restorePage();
+    loadTasks();
+    setInterval(()=>{ if (!document.hidden) loadMetrics(); },120000);
+  });
+}
+function loadProblem(e){
+  return [401,403].includes(e.status) ? '无权查看，请核对登录状态' : '加载失败，请重试';
+}
+function safeError(value){
+  return String(value || '未提供错误信息').split(/\b(?:cookie|authorization|bearer|api[_-]?key|token|password|request body|prompt)\b/i)[0]
+    .replace(/https?:\/\/\S+|\S+@\S+|[a-z0-9_-]{24,}/gi,'[已隐藏]').slice(0,500);
+}
+function secondsText(n){return Number.isFinite(n) ? n.toFixed(1)+' 秒' : '未知';}
+function day(ts){return fmtTime(ts).slice(0,10);}
+function completionTime(task){return task.video_completed_at || task.completed_at || task.updated_at;}
+function matchStatus(task, filter){
+  const status = _normTaskStatus(task.status);
+  if (filter === 'active') return ['queued','processing'].includes(status);
+  if (filter === 'today') return status === 'succeeded' && day(completionTime(task)) === day(Date.now()/1000);
+  if (filter === 'missing') return isMissing(task);
+  return !filter || status === filter;
+}
+function fileOf(task){
+  if (task.result?.filename) return task.result.filename.split('/').pop();
+  const url = task.result?.url || task.url || task.data?.[0]?.url;
+  if (!url) return '';
+  try {return decodeURIComponent(new URL(url,location.origin).pathname.split('/').pop());}
+  catch {return '';}
+}
+function isMissing(task){
+  const name = fileOf(task);
+  return mediaReady && !!name && matchStatus(task,'succeeded') && !mediaByName.has(name);
+}
+function params(task){
+  const saved = readStudio('params.'+task.id);
+  const fields = {size:task.size || saved?.size, duration:task.duration ?? saved?.duration};
+  if (task.kind !== 'video' || !task.api_prompt || !task.prompt?.trim()) return fields;
+  // Read only the service template immediately before the original user text.
+  const instruction = task.api_prompt;
+  if (!/^(全新文生视频创作|基于我本次上传的)/.test(instruction)) return fields;
+  const match = /生成(?:一个)?(?:严格)?(?:(21:9|16:9|4:3|1:1|3:4|9:16)[^（）\n]*?|动态)?(?:图生)?视频（[^（）\n]*?时长严格为 (\d+) 秒）：/.exec(instruction);
+  if (!match || !instruction.slice(match.index+match[0].length).startsWith(task.prompt.trim())) return fields;
+  if (!fields.duration && validDuration(match[2])) fields.duration = Number(match[2]);
+  fields.size ||= match[1];
+  if (!fields.size) fields.automatic = true;
+  return fields;
+}
+function showVideoMetadata(media){
+  const output = $('videoDimensions');
+  if (!output || !media) return;
+  const video = document.createElement('video');
+  video.preload = 'metadata';
+  video.onloadedmetadata = ()=>{
+    if (video.videoWidth && video.videoHeight){
+      output.textContent = '成片尺寸 '+video.videoWidth+' × '+video.videoHeight+' · '+secondsText(video.duration);
+    }
+    video.removeAttribute('src');
+    video.load();
+  };
+  video.src = media.url;
+}
+function fileActions(m){
+  const url = esc(m.url);
+  return `<div class="actions"><button class="mini" data-preview="${esc(m.name)}">${m.kind==='video'?'播放':'预览'}</button>
+    <a class="save-file" download="${esc(m.name)}" href="${url}">下载</a>
+    <button class="ghost mini" data-copy-url="${url}">复制链接</button></div>`;
+}
+function previewImage(m){
+  const src = m.kind === 'video' ? m.thumbnail_url : m.url;
+  return `<button class="cover" data-preview="${esc(m.name)}" aria-label="预览">${src ? `<img src="${esc(src)}" loading="lazy" alt="" onerror="this.hidden=true">` : ''}${m.kind === 'video' ? '<span>▶</span>' : ''}</button>`;
+}
+function taskRow(task){
+  const status = _normTaskStatus(task.status);
+  const m = mediaByName.get(fileOf(task));
+  const labels = {succeeded:'已完成', processing:'处理中', queued:'排队中', failed:'失败'};
+  const running = matchStatus(task,'active');
+  const elapsed = running && task.created_at ? Math.max(0,Date.now()/1000-task.created_at) : task.total_elapsed;
+  const {size,duration,automatic} = params(task);
+  const meta = [task.kind === 'video'?'视频':'图片',automatic?'未指定画幅':size,duration && duration+' 秒',fmtTime(task.created_at)].filter(Boolean);
+  const slow = running && elapsed>180 ? ' · 耗时较长' : '';
+  const watch = watches.get(task.kind);
+  const lost = running && watch?.id === task.id && watch.failures;
+  const label = lost ? '查询暂时中断' : labels[status] || '状态未知';
+  const tone = status === 'failed' ? 'bad' : running ? 'warn' : 'ok';
+  const result = matchStatus(task,'succeeded') && mediaError ? mediaError : m ? fileActions(m) : isMissing(task) ? '文件已清理' : '';
+  return `<article class="task-row" data-id="${esc(task.id)}">
+    ${m ? previewImage(m) : ''}<div class="task-info"><strong class="clamp" data-no-i18n>${esc(task.prompt || '无提示词')}</strong>
+    <div class="subtle">${esc(meta.join(' · '))}</div>
+    <span class="badge ${tone}">${label}</span> ${secondsText(elapsed)}${slow}</div>
+    <div class="actions">${result}${running?'<button class="mini" data-resume>继续查看</button>':''}
+    <button class="ghost mini" data-detail>详情</button><button class="ghost mini" data-reuse>带回创作</button></div></article>`;
+}
+function findTask(id){return allTasks.find(t=>t.id===id) || [...watches.values()].find(w=>w.id===id)?.task;}
+function taskDetails(task){
+  const view = {id:task.id,kind:task.kind,status:task.status,prompt:task.prompt,...params(task),created_at:task.created_at,
+    queue_elapsed:task.queue_elapsed,elapsed:task.elapsed,total_elapsed:task.total_elapsed,filename:fileOf(task),progress:task.progress};
+  const error = task.error ? safeError(task.error.message || task.error) : '';
+  const actual = latency.get(task.id)?.seconds;
+  $('taskDetails').innerHTML = `<div data-id="${esc(task.id)}">
+    <p class="subtle">任务 ID · ${esc(task.id)}</p><p class="prompt-full" data-no-i18n>${esc(task.prompt)}</p>
+    <p>画幅 ${esc(view.automatic ? '未指定' : view.size || '未知')} ${task.kind==='video'?` · 生成时长 ${secondsText(view.duration)}</p><p id="videoDimensions">成片 ${secondsText(actual)}`:''}</p>
+    <p>排队 ${secondsText(task.queue_elapsed)} · 处理 ${secondsText(task.elapsed)} · 总耗时 ${secondsText(task.total_elapsed)}</p>
+    ${task.progress===40?'<p>40% 为处理阶段标记</p>':''}
+    ${error?`<p class="problem">${esc(error)}</p>`:''}
+    <details><summary>任务 JSON（业务字段）</summary><pre data-no-i18n>${esc(JSON.stringify(view,null,2))}</pre></details>
+    <div class="actions"><button data-reuse>带回创作</button><button class="ghost" data-recheck>重新查询状态</button><button class="danger" data-remove>删除记录</button></div></div>`;
+  $('taskDialog').showModal();
+  if (task.kind==='video') showVideoMetadata(mediaByName.get(view.filename));
+}
+document.addEventListener('click',e=>{
+  const target = e.target.closest('button');
+  if (!target) return;
+  if (target.dataset.preview) return openMediaPreview(target.dataset.preview);
+  if (target.dataset.copyUrl) return copyText(new URL(target.dataset.copyUrl,location.origin).href);
+  const id = target.closest('[data-id]')?.dataset.id;
+  if (!id) return;
+  const task = findTask(id);
+  if (!task) return;
+  if (target.hasAttribute('data-detail')) return taskDetails(task);
+  if (target.hasAttribute('data-recheck')){
+    const kind = task.kind;
+    if ($(creators[kind]+'Btn').disabled) return toast('请先核对当前创作任务','warn');
+    $('taskDialog').close();
+    saveStudio('last.'+kind,{id});
+    goTab(kind);
+    watchCreation(kind,{id});
+    return;
+  }
+  if (target.hasAttribute('data-remove') && confirm('确定删除这条任务记录？')){
+    $('taskDialog').close();
+    delTask(id);
+  }
+  if (target.hasAttribute('data-resume')){
+    if (watches.get(task.kind)?.id === id){goTab(task.kind); checkCreation(task.kind);}
+    else {showTasks('',id); loadTasks();}
+  }
+  if (target.hasAttribute('data-reuse')){
+    const kind = task.kind;
+    const current = draft(kind);
+    if (current.prompt && current.prompt !== task.prompt && !confirm('用这条提示词替换现有草稿？')) return;
+    $('taskDialog').close();
+    goTab(kind);
+    const data = params(task);
+    fillDraft(kind,{prompt:task.prompt,...data});
+    if (!data.size || (kind==='video' && !data.duration)) toast('部分原参数未知，请核对画幅和时长','warn');
+    $(creators[kind]+'Prompt').focus();
+  }
+});
+function showTasks(status='',query=''){
+  resetTaskFilters();
+  $('taskStatusFilter').value = status;
+  $('taskSearch').value = query;
+  goTab('tasks');
+  renderTasks();
+}
+function metric(label,value,action){
+  return `<button class="number" onclick="${action}"><span>${label}</span><strong>${value}</strong></button>`;
+}
+function renderHome(){
+  const running = allTasks.filter(t=>matchStatus(t,'active'));
+  const count = filter => allTasks.filter(t=>matchStatus(t,filter)).length;
+  $('navRunning').hidden = !running.length;
+  $('navRunning').textContent = running.length;
+  const videos = [...latency.values()].filter(t=>t.status==='completed' && Number.isFinite(t.total));
+  const average = videos.length ? secondsText(videos.reduce((sum,v)=>sum+v.total,0)/videos.length) : '未知';
+  const stats = [metric('进行中',running.length,"showTasks('active')"),metric('今日完成',count('today'),"showTasks('today')"),metric('失败待处理',count('failed'),"showTasks('failed')")];
+  if (navButton('video-latency')) stats.push(metric('视频平均耗时 · '+videos.length+' 条',average,"goTab('video-latency')"));
+  $('homeMetrics').innerHTML = taskError && !allTasks.length ? taskError : stats.join('');
+  const since = allTasks.length ? day(Math.min(...allTasks.map(t=>t.created_at)))+' 至今' : '暂无任务';
+  $('coverage').textContent = taskError ? (allTasks.length ? '查询暂时中断 · 显示上次结果' : '') : '北京时间 · '+since+' · '+allTasks.length+' 条任务 · 今日按完成日期统计';
+  $('activeArea').hidden = !running.length;
+  $('activeList').innerHTML = running.slice(0,3).map(taskRow).join('');
+  $('recent').innerHTML = mediaError || _allMedia.slice(0,6).map(m=>{
+    const task = tasksByFile.get(m.name);
+    return `<article class="work">${previewImage(m)}<div class="caption">
+      <strong class="clamp" data-no-i18n>${esc(task?.prompt || m.name)}</strong>
+      <p class="subtle">${fmtTime(m.mtime)} · ${fmtBytes(m.bytes)}</p>${fileActions(m)}</div></article>`;
+  }).join('') || '<p class="subtle">暂无作品</p>';
+}
+function mergeTask(task){
+  const index = allTasks.findIndex(t=>t.id===task.id);
+  if (index === -1) allTasks.unshift(task);
+  else allTasks[index] = task;
+  renderStudio();
+}
+function renderStudio(){
+  tasksByFile = new Map(allTasks.map(t=>[fileOf(t),t]));
+  $('taskCount').textContent = allTasks.length;
+  updateTaskStats(allTasks);
+  const focused = document.activeElement;
+  const owner = focused.closest('[data-id],[data-name]');
+  const index = owner ? [...owner.querySelectorAll('a,button,input')].indexOf(focused) : -1;
+  renderMetrics();
+  renderHome();
+  renderTasks();
+  if (activePage()==='media' && mediaReady) renderMedia();
+  for (const state of watches.values()) if (state.done) renderCreation(state);
+  if (index>=0 && !focused.isConnected){
+    const key = owner.dataset.id ? 'id' : 'name';
+    const row = [...document.querySelectorAll('.tab.active [data-'+key+']')].find(el=>el.dataset[key]===owner.dataset[key]);
+    row?.querySelectorAll('a,button,input')[index]?.focus({preventScroll:true});
+  }
+}
+async function refreshStudio(){
+  const options = () => ({signal:AbortSignal.timeout(16000),cache:'no-store'});
+  const [tasks,media,board] = await Promise.allSettled([
+    api('/admin/tasks?limit=10000',options()),api('/admin/media',options()),
+    navButton('video-latency') ? fetch(boardPath+'/summary.json',options()).then(r=>r.json()) : null
+  ]);
+  taskError = Array.isArray(tasks.value?.tasks) ? '' : loadProblem(tasks.reason || {});
+  const denied = [401,403].includes(tasks.reason?.status);
+  const records = taskError ? (denied ? [] : allTasks) : tasks.value.tasks;
+  for (const state of watches.values()){
+    const record = records.find(t=>t.id===state.id);
+    if (state.task && record && state.done && matchStatus(record,'active')) Object.assign(record,state.task);
+    if (!record || state.done || state.busy || matchStatus(record,'active')) continue;
+    if (!['succeeded','failed'].includes(_normTaskStatus(record.status))) continue;
+    clearTimeout(state.timer);
+    state.done = true;
+    state.task = record;
+    state.failures = 0;
+    state.stopped = '';
+    $(creators[state.kind]+'Btn').disabled = false;
+  }
+  allTasks = [...new Map(records.map(t=>[t.id,t])).values()];
+  mediaReady = Array.isArray(media.value?.media);
+  mediaError = mediaReady ? '' : loadProblem(media.reason || {});
+  if (mediaReady) _allMedia = media.value.media;
+  else if ([401,403].includes(media.reason?.status)) _allMedia = [];
+  mediaByName = new Map(_allMedia.map(m=>[m.name,m]));
+  latency = new Map((board.value?.rows || []).map(r=>[r.id,r]));
+  if (mediaReady) syncMediaSelection();
+  else $('mediaGrid').textContent = mediaError;
+  renderStudio();
+}
+function loadTasks(){
+  if (!loadingTasks) loadingTasks = refreshStudio().finally(()=>{loadingTasks=null;});
+  return loadingTasks;
 }
 
 /* ================= 官方仓库实时更新检测、弹窗通知与一键升级 ================= */
@@ -3589,15 +4226,6 @@ async function saveGenerationQueue() {
   try { await api('/admin/generation-queue',{method:'PUT',body:JSON.stringify({queue_timeout:Number($('generationQueueTimeout').value)})}); generationQueueLoaded=false;await loadStatus();toast('排队设置已保存','ok'); }
   catch(e){toast(e.message,'bad');}finally{button.disabled=false;}
 }
-function taskDuration(task) {
-  if (task.total_elapsed == null && task.queue_elapsed == null) return task.elapsed ? `${task.elapsed}s` : '—';
-  const total = task.total_elapsed ?? Math.max(0, Date.now()/1000 - task.created_at);
-  const queue = task.status === 'queued' ? total : task.queue_elapsed || 0;
-  const generation = task.elapsed ?? (task.status === 'processing' ? Math.max(0, total - queue) : 0);
-  return `${LANG === 'en' ? 'Queue' : '排队'} ${queue.toFixed(1)}s<br>${LANG === 'en' ? 'Generate' : '生成'} ${generation.toFixed(1)}s<br>${LANG === 'en' ? 'Total' : '总计'} ${total.toFixed(1)}s`;
-}
-
-
 /* ================= 总览刷新 ================= */
 async function loadStatus(){
   try{
@@ -3623,9 +4251,10 @@ async function loadStatus(){
 function refreshAll(){ loadStatus(); loadPool(); loadApikey(); loadRepoStatus(false); }
 
 refreshAll();
+startStudio();
 setInterval(() => {
   loadStatus(); loadPool();
-  if ($('tab-tasks').classList.contains('active')) loadTasks();
+  if (['home','tasks','media','usage'].includes(activePage()) && !document.hidden) loadTasks();
 }, 8000);
 setInterval(() => {
   loadRepoStatus(false);

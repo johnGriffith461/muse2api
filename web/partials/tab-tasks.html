@@ -1,46 +1,46 @@
-  <!-- ==================== 任务记录 ==================== -->
+  <!-- ==================== 任务中心 ==================== -->
   <section class="tab" id="tab-tasks">
     <div class="page-head">
       <div class="page-head-ic" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
       </div>
       <div>
-        <h1>任务记录</h1>
-        <p class="page-sub">查看图片与视频生成任务的执行状态、耗时与结果。</p>
+        <h1>任务中心</h1>
+        <p class="page-sub">按创建日期筛选 · 北京时间</p>
       </div>
     </div>
 
     <div class="stats">
-      <div class="stat b">
+      <button type="button" onclick="showTasks('')" class="stat b">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
         </div>
         <div class="stat-body"><div class="k">总任务数</div><div class="v" id="tTotal">0</div></div>
-      </div>
-      <div class="stat g">
+      </button>
+      <button type="button" onclick="showTasks('succeeded')" class="stat g">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
         </div>
         <div class="stat-body"><div class="k">已完成</div><div class="v" id="tDone">0</div></div>
-      </div>
-      <div class="stat c">
+      </button>
+      <button type="button" onclick="showTasks('processing')" class="stat c">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
         </div>
         <div class="stat-body"><div class="k">处理中</div><div class="v" id="tRun">0</div></div>
-      </div>
-      <div class="stat y">
+      </button>
+      <button type="button" onclick="showTasks('queued')" class="stat y">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
         </div>
         <div class="stat-body"><div class="k">排队中</div><div class="v" id="tQueue">0</div></div>
-      </div>
-      <div class="stat r">
+      </button>
+      <button type="button" onclick="showTasks('failed')" class="stat r">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </div>
         <div class="stat-body"><div class="k">失败</div><div class="v" id="tFail">0</div></div>
-      </div>
+      </button>
     </div>
 
     <div class="card">
@@ -48,7 +48,7 @@
         <div class="card-bar-left">
           <h3 style="margin:0">
             <svg class="h-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-            生成任务记录 <span class="tag" id="taskCount">0</span>
+            生成记录 <span class="tag" id="taskCount">0</span>
           </h3>
         </div>
         <div class="card-bar-right">
@@ -59,7 +59,7 @@
           <button class="danger mini" onclick="clearTasks()">清空全部</button>
         </div>
       </div>
-      <div class="hint">生视频是异步任务，状态会从 queued → processing → succeeded / failed。</div>
+
 
       <div class="filter-bar">
         <div class="search-box">
@@ -68,6 +68,9 @@
         </div>
         <select id="taskStatusFilter" class="filter-sel" onchange="onTaskFilterChange()" aria-label="按状态筛选">
           <option value="">状态：全部</option>
+          <option value="active">进行中</option>
+          <option value="today">今日完成</option>
+          <option value="missing">文件已清理</option>
           <option value="succeeded">已完成</option>
           <option value="processing">处理中</option>
           <option value="queued">排队中</option>
@@ -86,15 +89,8 @@
         <button type="button" class="ghost mini" id="taskFilterReset" style="display:none" onclick="resetTaskFilters()">重置</button>
       </div>
 
-      <div class="tblwrap"><table>
-        <thead><tr>
-          <th>任务 ID</th><th>类型</th><th>提示词</th><th>状态</th>
-          <th>耗时</th>
-          <th><button type="button" class="th-sort" id="taskSortBtn" onclick="toggleTaskSort()">创建时间 <span id="taskSortArrow">↓</span></button></th>
-          <th>结果 / 错误</th><th>操作</th>
-        </tr></thead>
-        <tbody id="taskBody"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
-      </table></div>
+      <div class="studio-head"><button type="button" class="ghost mini" onclick="toggleTaskSort()">创建时间 <span id="taskSortArrow">↓</span></button></div>
+      <div id="taskBody">加载中…</div>
 
       <div class="pager-bar" id="taskPager">
         <div class="pager-info" id="taskPagerInfo">共 0 条任务</div>

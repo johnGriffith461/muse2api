@@ -1,0 +1,285 @@
+let latency = new Map();
+let mediaReady = false;
+let mediaError = '';
+let taskError = '';
+let loadingTasks;
+let mediaByName = new Map();
+let tasksByFile = new Map();
+const boardPath = '/console/video-latency';
+function activePage(){ return document.querySelector('nav.tabs button.active')?.dataset.t; }
+function navButton(name){return [...document.querySelectorAll('nav.tabs button')].find(b => b.dataset.t === name);}
+function onStudioPage(button){
+  const page = button.dataset.t;
+  saveStudio('page',page);
+  if (location.hash !== '#'+page) history.replaceState(null,'','#'+page);
+  button.scrollIntoView({block:'nearest',inline:'nearest'});
+  window.scrollTo(0,0);
+  if (page === 'calls') loadKeyStats();
+  if (page === 'media' && mediaReady) renderMedia();
+  if (['home','media','tasks','usage'].includes(page)) loadTasks();
+}
+function restorePage(){
+  const hash = location.hash.slice(1).replace(/^(tab[-=]|\/)/,'');
+  for (let name of [hash, new URLSearchParams(location.search).get('tab'), readStudio('page'),'home']){
+    if (name === 'play') name = 'image';
+    const button = navButton(name);
+    if (button && !button.hidden) return button.click();
+  }
+}
+function startStudio(){
+  initCreators();
+  document.querySelectorAll('#tab-docs .s').forEach(el=>{
+    el.textContent = el.textContent.replaceAll('BASE/v1',location.origin+'/v1');
+  });
+  window.addEventListener('hashchange',restorePage);
+  window.addEventListener('online',()=>{
+    for (const kind of watches.keys()) checkCreation(kind);
+    loadTasks();
+  });
+  window.addEventListener('DOMContentLoaded',()=>{
+    if ($('m2aKeysPanel')){
+      $('tab-keys').append($('m2aKeysPanel'));
+      navButton('keys').hidden = false;
+    }
+    const target = location.hash.slice(1) || readStudio('page');
+    const stats = loadMetrics();
+    if (['calls','usage','storage'].includes(target) || new URLSearchParams(location.search).has('tab')) stats.then(restorePage);
+    else restorePage();
+    loadTasks();
+    setInterval(()=>{ if (!document.hidden) loadMetrics(); },120000);
+  });
+}
+function loadProblem(e){
+  return [401,403].includes(e.status) ? '无权查看，请核对登录状态' : '加载失败，请重试';
+}
+function safeError(value){
+  return String(value || '未提供错误信息').split(/\b(?:cookie|authorization|bearer|api[_-]?key|token|password|request body|prompt)\b/i)[0]
+    .replace(/https?:\/\/\S+|\S+@\S+|[a-z0-9_-]{24,}/gi,'[已隐藏]').slice(0,500);
+}
+function secondsText(n){return Number.isFinite(n) ? n.toFixed(1)+' 秒' : '未知';}
+function day(ts){return fmtTime(ts).slice(0,10);}
+function completionTime(task){return task.video_completed_at || task.completed_at || task.updated_at;}
+function matchStatus(task, filter){
+  const status = _normTaskStatus(task.status);
+  if (filter === 'active') return ['queued','processing'].includes(status);
+  if (filter === 'today') return status === 'succeeded' && day(completionTime(task)) === day(Date.now()/1000);
+  if (filter === 'missing') return isMissing(task);
+  return !filter || status === filter;
+}
+function fileOf(task){
+  if (task.result?.filename) return task.result.filename.split('/').pop();
+  const url = task.result?.url || task.url || task.data?.[0]?.url;
+  if (!url) return '';
+  try {return decodeURIComponent(new URL(url,location.origin).pathname.split('/').pop());}
+  catch {return '';}
+}
+function isMissing(task){
+  const name = fileOf(task);
+  return mediaReady && !!name && matchStatus(task,'succeeded') && !mediaByName.has(name);
+}
+function params(task){
+  const saved = readStudio('params.'+task.id);
+  const fields = {size:task.size || saved?.size, duration:task.duration ?? saved?.duration};
+  if (task.kind !== 'video' || !task.api_prompt || !task.prompt?.trim()) return fields;
+  // Read only the service template immediately before the original user text.
+  const instruction = task.api_prompt;
+  if (!/^(全新文生视频创作|基于我本次上传的)/.test(instruction)) return fields;
+  const match = /生成(?:一个)?(?:严格)?(?:(21:9|16:9|4:3|1:1|3:4|9:16)[^（）\n]*?|动态)?(?:图生)?视频（[^（）\n]*?时长严格为 (\d+) 秒）：/.exec(instruction);
+  if (!match || !instruction.slice(match.index+match[0].length).startsWith(task.prompt.trim())) return fields;
+  if (!fields.duration && validDuration(match[2])) fields.duration = Number(match[2]);
+  fields.size ||= match[1];
+  if (!fields.size) fields.automatic = true;
+  return fields;
+}
+function showVideoMetadata(media){
+  const output = $('videoDimensions');
+  if (!output || !media) return;
+  const video = document.createElement('video');
+  video.preload = 'metadata';
+  video.onloadedmetadata = ()=>{
+    if (video.videoWidth && video.videoHeight){
+      output.textContent = '成片尺寸 '+video.videoWidth+' × '+video.videoHeight+' · '+secondsText(video.duration);
+    }
+    video.removeAttribute('src');
+    video.load();
+  };
+  video.src = media.url;
+}
+function fileActions(m){
+  const url = esc(m.url);
+  return `<div class="actions"><button class="mini" data-preview="${esc(m.name)}">${m.kind==='video'?'播放':'预览'}</button>
+    <a class="save-file" download="${esc(m.name)}" href="${url}">下载</a>
+    <button class="ghost mini" data-copy-url="${url}">复制链接</button></div>`;
+}
+function previewImage(m){
+  const src = m.kind === 'video' ? m.thumbnail_url : m.url;
+  return `<button class="cover" data-preview="${esc(m.name)}" aria-label="预览">${src ? `<img src="${esc(src)}" loading="lazy" alt="" onerror="this.hidden=true">` : ''}${m.kind === 'video' ? '<span>▶</span>' : ''}</button>`;
+}
+function taskRow(task){
+  const status = _normTaskStatus(task.status);
+  const m = mediaByName.get(fileOf(task));
+  const labels = {succeeded:'已完成', processing:'处理中', queued:'排队中', failed:'失败'};
+  const running = matchStatus(task,'active');
+  const elapsed = running && task.created_at ? Math.max(0,Date.now()/1000-task.created_at) : task.total_elapsed;
+  const {size,duration,automatic} = params(task);
+  const meta = [task.kind === 'video'?'视频':'图片',automatic?'未指定画幅':size,duration && duration+' 秒',fmtTime(task.created_at)].filter(Boolean);
+  const slow = running && elapsed>180 ? ' · 耗时较长' : '';
+  const watch = watches.get(task.kind);
+  const lost = running && watch?.id === task.id && watch.failures;
+  const label = lost ? '查询暂时中断' : labels[status] || '状态未知';
+  const tone = status === 'failed' ? 'bad' : running ? 'warn' : 'ok';
+  const result = matchStatus(task,'succeeded') && mediaError ? mediaError : m ? fileActions(m) : isMissing(task) ? '文件已清理' : '';
+  return `<article class="task-row" data-id="${esc(task.id)}">
+    ${m ? previewImage(m) : ''}<div class="task-info"><strong class="clamp" data-no-i18n>${esc(task.prompt || '无提示词')}</strong>
+    <div class="subtle">${esc(meta.join(' · '))}</div>
+    <span class="badge ${tone}">${label}</span> ${secondsText(elapsed)}${slow}</div>
+    <div class="actions">${result}${running?'<button class="mini" data-resume>继续查看</button>':''}
+    <button class="ghost mini" data-detail>详情</button><button class="ghost mini" data-reuse>带回创作</button></div></article>`;
+}
+function findTask(id){return allTasks.find(t=>t.id===id) || [...watches.values()].find(w=>w.id===id)?.task;}
+function taskDetails(task){
+  const view = {id:task.id,kind:task.kind,status:task.status,prompt:task.prompt,...params(task),created_at:task.created_at,
+    queue_elapsed:task.queue_elapsed,elapsed:task.elapsed,total_elapsed:task.total_elapsed,filename:fileOf(task),progress:task.progress};
+  const error = task.error ? safeError(task.error.message || task.error) : '';
+  const actual = latency.get(task.id)?.seconds;
+  $('taskDetails').innerHTML = `<div data-id="${esc(task.id)}">
+    <p class="subtle">任务 ID · ${esc(task.id)}</p><p class="prompt-full" data-no-i18n>${esc(task.prompt)}</p>
+    <p>画幅 ${esc(view.automatic ? '未指定' : view.size || '未知')} ${task.kind==='video'?` · 生成时长 ${secondsText(view.duration)}</p><p id="videoDimensions">成片 ${secondsText(actual)}`:''}</p>
+    <p>排队 ${secondsText(task.queue_elapsed)} · 处理 ${secondsText(task.elapsed)} · 总耗时 ${secondsText(task.total_elapsed)}</p>
+    ${task.progress===40?'<p>40% 为处理阶段标记</p>':''}
+    ${error?`<p class="problem">${esc(error)}</p>`:''}
+    <details><summary>任务 JSON（业务字段）</summary><pre data-no-i18n>${esc(JSON.stringify(view,null,2))}</pre></details>
+    <div class="actions"><button data-reuse>带回创作</button><button class="ghost" data-recheck>重新查询状态</button><button class="danger" data-remove>删除记录</button></div></div>`;
+  $('taskDialog').showModal();
+  if (task.kind==='video') showVideoMetadata(mediaByName.get(view.filename));
+}
+document.addEventListener('click',e=>{
+  const target = e.target.closest('button');
+  if (!target) return;
+  if (target.dataset.preview) return openMediaPreview(target.dataset.preview);
+  if (target.dataset.copyUrl) return copyText(new URL(target.dataset.copyUrl,location.origin).href);
+  const id = target.closest('[data-id]')?.dataset.id;
+  if (!id) return;
+  const task = findTask(id);
+  if (!task) return;
+  if (target.hasAttribute('data-detail')) return taskDetails(task);
+  if (target.hasAttribute('data-recheck')){
+    const kind = task.kind;
+    if ($(creators[kind]+'Btn').disabled) return toast('请先核对当前创作任务','warn');
+    $('taskDialog').close();
+    saveStudio('last.'+kind,{id});
+    goTab(kind);
+    watchCreation(kind,{id});
+    return;
+  }
+  if (target.hasAttribute('data-remove') && confirm('确定删除这条任务记录？')){
+    $('taskDialog').close();
+    delTask(id);
+  }
+  if (target.hasAttribute('data-resume')){
+    if (watches.get(task.kind)?.id === id){goTab(task.kind); checkCreation(task.kind);}
+    else {showTasks('',id); loadTasks();}
+  }
+  if (target.hasAttribute('data-reuse')){
+    const kind = task.kind;
+    const current = draft(kind);
+    if (current.prompt && current.prompt !== task.prompt && !confirm('用这条提示词替换现有草稿？')) return;
+    $('taskDialog').close();
+    goTab(kind);
+    const data = params(task);
+    fillDraft(kind,{prompt:task.prompt,...data});
+    if (!data.size || (kind==='video' && !data.duration)) toast('部分原参数未知，请核对画幅和时长','warn');
+    $(creators[kind]+'Prompt').focus();
+  }
+});
+function showTasks(status='',query=''){
+  resetTaskFilters();
+  $('taskStatusFilter').value = status;
+  $('taskSearch').value = query;
+  goTab('tasks');
+  renderTasks();
+}
+function metric(label,value,action){
+  return `<button class="number" onclick="${action}"><span>${label}</span><strong>${value}</strong></button>`;
+}
+function renderHome(){
+  const running = allTasks.filter(t=>matchStatus(t,'active'));
+  const count = filter => allTasks.filter(t=>matchStatus(t,filter)).length;
+  $('navRunning').hidden = !running.length;
+  $('navRunning').textContent = running.length;
+  const videos = [...latency.values()].filter(t=>t.status==='completed' && Number.isFinite(t.total));
+  const average = videos.length ? secondsText(videos.reduce((sum,v)=>sum+v.total,0)/videos.length) : '未知';
+  const stats = [metric('进行中',running.length,"showTasks('active')"),metric('今日完成',count('today'),"showTasks('today')"),metric('失败待处理',count('failed'),"showTasks('failed')")];
+  if (navButton('video-latency')) stats.push(metric('视频平均耗时 · '+videos.length+' 条',average,"goTab('video-latency')"));
+  $('homeMetrics').innerHTML = taskError && !allTasks.length ? taskError : stats.join('');
+  const since = allTasks.length ? day(Math.min(...allTasks.map(t=>t.created_at)))+' 至今' : '暂无任务';
+  $('coverage').textContent = taskError ? (allTasks.length ? '查询暂时中断 · 显示上次结果' : '') : '北京时间 · '+since+' · '+allTasks.length+' 条任务 · 今日按完成日期统计';
+  $('activeArea').hidden = !running.length;
+  $('activeList').innerHTML = running.slice(0,3).map(taskRow).join('');
+  $('recent').innerHTML = mediaError || _allMedia.slice(0,6).map(m=>{
+    const task = tasksByFile.get(m.name);
+    return `<article class="work">${previewImage(m)}<div class="caption">
+      <strong class="clamp" data-no-i18n>${esc(task?.prompt || m.name)}</strong>
+      <p class="subtle">${fmtTime(m.mtime)} · ${fmtBytes(m.bytes)}</p>${fileActions(m)}</div></article>`;
+  }).join('') || '<p class="subtle">暂无作品</p>';
+}
+function mergeTask(task){
+  const index = allTasks.findIndex(t=>t.id===task.id);
+  if (index === -1) allTasks.unshift(task);
+  else allTasks[index] = task;
+  renderStudio();
+}
+function renderStudio(){
+  tasksByFile = new Map(allTasks.map(t=>[fileOf(t),t]));
+  $('taskCount').textContent = allTasks.length;
+  updateTaskStats(allTasks);
+  const focused = document.activeElement;
+  const owner = focused.closest('[data-id],[data-name]');
+  const index = owner ? [...owner.querySelectorAll('a,button,input')].indexOf(focused) : -1;
+  renderMetrics();
+  renderHome();
+  renderTasks();
+  if (activePage()==='media' && mediaReady) renderMedia();
+  for (const state of watches.values()) if (state.done) renderCreation(state);
+  if (index>=0 && !focused.isConnected){
+    const key = owner.dataset.id ? 'id' : 'name';
+    const row = [...document.querySelectorAll('.tab.active [data-'+key+']')].find(el=>el.dataset[key]===owner.dataset[key]);
+    row?.querySelectorAll('a,button,input')[index]?.focus({preventScroll:true});
+  }
+}
+async function refreshStudio(){
+  const options = () => ({signal:AbortSignal.timeout(16000),cache:'no-store'});
+  const [tasks,media,board] = await Promise.allSettled([
+    api('/admin/tasks?limit=10000',options()),api('/admin/media',options()),
+    navButton('video-latency') ? fetch(boardPath+'/summary.json',options()).then(r=>r.json()) : null
+  ]);
+  taskError = Array.isArray(tasks.value?.tasks) ? '' : loadProblem(tasks.reason || {});
+  const denied = [401,403].includes(tasks.reason?.status);
+  const records = taskError ? (denied ? [] : allTasks) : tasks.value.tasks;
+  for (const state of watches.values()){
+    const record = records.find(t=>t.id===state.id);
+    if (state.task && record && state.done && matchStatus(record,'active')) Object.assign(record,state.task);
+    if (!record || state.done || state.busy || matchStatus(record,'active')) continue;
+    if (!['succeeded','failed'].includes(_normTaskStatus(record.status))) continue;
+    clearTimeout(state.timer);
+    state.done = true;
+    state.task = record;
+    state.failures = 0;
+    state.stopped = '';
+    $(creators[state.kind]+'Btn').disabled = false;
+  }
+  allTasks = [...new Map(records.map(t=>[t.id,t])).values()];
+  mediaReady = Array.isArray(media.value?.media);
+  mediaError = mediaReady ? '' : loadProblem(media.reason || {});
+  if (mediaReady) _allMedia = media.value.media;
+  else if ([401,403].includes(media.reason?.status)) _allMedia = [];
+  mediaByName = new Map(_allMedia.map(m=>[m.name,m]));
+  latency = new Map((board.value?.rows || []).map(r=>[r.id,r]));
+  if (mediaReady) syncMediaSelection();
+  else $('mediaGrid').textContent = mediaError;
+  renderStudio();
+}
+function loadTasks(){
+  if (!loadingTasks) loadingTasks = refreshStudio().finally(()=>{loadingTasks=null;});
+  return loadingTasks;
+}
