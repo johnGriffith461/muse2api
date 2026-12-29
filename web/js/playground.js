@@ -56,7 +56,8 @@ function notifyResult(state,task){
   if (!state.tracking || state.done) return;
   state.tracking = false;
   const failed = _normTaskStatus(task.status)==='failed';
-  const message = failed?'任务失败，请查看详情':'任务已完成，可预览或下载';
+  const message = videoResultUncertain(task) ? '未取回成片，请先核对原任务' :
+    failed?'任务失败，请查看详情':'任务已完成，可预览或下载';
   toast(message,failed?'warn':'ok');
   if (!readStudio('notify') || typeof Notification==='undefined' || Notification.permission!=='granted') return;
   try {
@@ -86,6 +87,11 @@ function unlockCreation(kind){
   $(creators[kind]+'Btn').disabled = false;
   $(creators[kind]+'Res').hidden = true;
 }
+function videoResultUncertain(task){
+  if (task?.kind !== 'video' || _normTaskStatus(task.status) !== 'failed') return false;
+  return task.diagnostics?.attempts?.some(a=>['no_result','retrieval','timeout'].includes(a.result) || a.events?.checking) ||
+    /未出现新的生成结果|未能取回文件|服务重启中断|等待生成超时/.test([task.error,task.last_error].join(' '));
+}
 function submitCreation(kind){
   if (typeof navigator !== 'undefined' && navigator.locks){
     return navigator.locks.request('studio.submit.'+kind,{ifAvailable:true},lock=>{
@@ -113,9 +119,13 @@ async function submitOnce(kind){
     toast('发现其他页面提交的任务，正在查询','warn');
     return watchCreation(kind,lastSaved);
   }
+  const previous = watches.get(kind)?.task;
+  const uncertain = [previous,...allTasks].find(t=>t?.kind===kind && t.prompt?.trim()===data.prompt && videoResultUncertain(t));
   const recent = allTasks.find(t=>t.kind===kind && t.prompt?.trim()===data.prompt &&
     (['processing','queued','running','pending'].includes(t.status) || Date.now()/1000-t.created_at<300));
-  if (recent && !confirm('近期已有相同提示词的任务，仍要再次生成吗？')) return;
+  if (uncertain){
+    if (!confirm('同一提示词的上次任务尚未确认成片，再次生成可能重复消耗额度。仍要提交吗？')) return;
+  } else if (recent && !confirm('近期已有相同提示词的任务，仍要再次生成吗？')) return;
   watches.delete(kind);
   btn.disabled = true;
   const box = $(key+'Res');

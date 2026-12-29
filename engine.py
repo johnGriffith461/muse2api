@@ -22,6 +22,7 @@ import urllib.request
 import json
 import logging
 import os
+from generation_timing import observe, observe_media_reply
 import re
 import shutil
 import struct
@@ -230,6 +231,10 @@ class MuseAuthError(RuntimeError):
 
 class MuseGenerationError(RuntimeError):
     pass
+
+
+class MuseResultUnavailable(MuseGenerationError):
+    """A video was observed, so retrying generation risks double charging."""
 
 
 class MuseProxyError(MuseGenerationError):
@@ -1691,7 +1696,8 @@ class MuseEngine:
 
     def _wait_attachment(self, baseline_src: str, timeout: int, expect: str,
                          on_progress=None, base_agent_cnt: int = 0,
-                         base_att_cnt: int = 0, stop_event=None, baseline_sources=None) -> dict | None:
+                         base_att_cnt: int = 0, stop_event=None, baseline_sources=None,
+                         result_only=False, wait_for_video=False) -> dict | None:
         baseline_sources = set(baseline_sources or ()) | {baseline_src}
         deadline = time.time() + timeout
         t_start = time.time()
@@ -1794,6 +1800,10 @@ class MuseEngine:
                         found.update({"vSrc": resolved["src"], "w": resolved["w"],
                                       "h": resolved["h"], "viewer": True})
                         return found
+            # During late checks only inspect the existing attachments. Never
+            # resend the prompt or trigger any action offered in a reply.
+            if result_only:
+                continue
             elapsed = time.time() - t_start
             cur_cnt = base_agent_cnt
             cur_txt = ""
@@ -1820,6 +1830,8 @@ class MuseEngine:
             tail = st.get("tail") or ""
             cur_cnt = int(st.get("cnt") or 0)
             cur_txt = st.get("txt") or ""
+            if cur_cnt > base_agent_cnt and expect == 'video':
+                observe_media_reply(cur_txt)
             has_stop = bool(st.get("stop"))
             path = st.get("path") or ""
             seen_stop = seen_stop or has_stop
@@ -1834,6 +1846,7 @@ class MuseEngine:
                     milestone = 40
                 if milestone > progress_sent:
                     try:
+                        observe({20:'waiting', 25:'activity', 40:'reply'}[milestone])
                         on_progress(milestone)
                         progress_sent = milestone
                     except Exception:
@@ -1915,14 +1928,16 @@ class MuseEngine:
                     quota_last, quota_stable = "", 0
 
                 # Media-status text can precede a real attachment; do not fail on it.
-                # Completion claims ("成品好了"/"视频已生成") with no media card yet get a
-                # bounded 30s grace window (still polled every 0.6s) so late cards mount
-                # immediately while genuinely missing attachments fail over cleanly.
+                # A video completion message can precede the file by minutes.
+                # Keep the original deadline and continue detecting explicit errors.
                 if (not pending_card and media_att_cnt <= base_att_cnt
                         and self._media_completion_claim(cur_txt)):
                     txt_stable = 0
                     if cur_txt == claim_txt:
                         if claim_since and time.time() - claim_since >= self._COMPLETION_CLAIM_GRACE_SEC:
+                            if wait_for_video:
+                                observe('awaiting_file')
+                                continue
                             clean = self._clean_model_text(cur_txt)
                             raise MuseGenerationError(
                                 f"模型宣称成品已生成但超过 {int(self._COMPLETION_CLAIM_GRACE_SEC)} 秒未出现媒体附件，终止等待并重试: {clean}"
@@ -2991,7 +3006,7 @@ class MuseEngine:
                  timeout: int = 240, expires: dict | None = None, account_id: str | None = None,
                  on_progress=None, reference_image: str | None = None,
                  reference_images: list[str] | None = None,
-                 stop_event=None) -> dict:
+                 stop_event=None, late_window=0) -> dict:
         deadline = time.monotonic() + timeout
         self.ensure_page(cookies, expires, account_id=account_id)
         self.reset_thread(for_chat=False)
@@ -3002,13 +3017,13 @@ class MuseEngine:
             self._clear_attachments()
         try:
             return self._generate_attached(prompt, expect, deadline, on_progress,
-                                           stop_event, (upload or {}).get("hashes") or set())
+                                           stop_event, (upload or {}).get("hashes") or set(), late_window)
         finally:
             if upload:
                 shutil.rmtree(upload["dir"], ignore_errors=True)
 
     def _generate_attached(self, prompt: str, expect: str, deadline: float,
-                           on_progress, stop_event, upload_hashes: set) -> dict:
+                           on_progress, stop_event, upload_hashes: set, late_window=0) -> dict:
         atts_before = self.attachments()
         baseline_sources = {a.get(k) for a in atts_before for k in ("src", "vSrc", "iSrc") if a.get(k)}
         base = atts_before[-1] if atts_before else {}
@@ -3036,20 +3051,30 @@ class MuseEngine:
             if is_card:
                 base_media_att_cnt += 1
         # 页面若把刚上传的素材渲染成"结果"，按哈希识别出来并继续等待真正的成品
+        checking = False
+        read_retries = 0
         while time.monotonic() < deadline:
             if stop_event is not None and stop_event.is_set():
                 raise MuseGenerationError("任务已取消")
+            observe('waiting')
             att = self._wait_attachment(
                 baseline_src, max(0, deadline - time.monotonic()), expect, on_progress=on_progress,
                 base_agent_cnt=base_agent_cnt, base_att_cnt=base_media_att_cnt,
-                stop_event=stop_event, baseline_sources=baseline_sources
+                stop_event=stop_event, baseline_sources=baseline_sources,
+                result_only=checking or read_retries > 0, wait_for_video=expect == 'video'
             )
+            if not att and expect == 'video' and late_window and not checking:
+                checking = True
+                deadline += late_window
+                observe('checking', late_window)
+                continue
             if not att:
                 self._debug_dump("no-attachment")
                 raise MuseGenerationError("等待生成超时，未出现新的生成结果")
 
             try:
                 data = mime = url = None
+                observe('candidate')
                 selected_src = (att.get("vSrc") if expect == "video" else None) or att.get("src") or ""
                 out_w, out_h = att.get("w"), att.get("h")
                 full = self._full_image_src(att) if expect == "image" else None
@@ -3070,10 +3095,13 @@ class MuseEngine:
                     if not data:
                         data, mime, url = self.extract_bytes(selected_src, expect=expect)
                 except Exception:  # noqa: BLE001
+                    observe('read_failed')
                     self._debug_dump("extract-fail")
 
-                if data and hashlib.sha256(data).hexdigest() in upload_hashes:
+                digest = hashlib.sha256(data).hexdigest() if data else None
+                if data and digest in upload_hashes:
                     log.warning("命中的附件是本次上传的参考素材，忽略并继续等待: %s", selected_src[:80])
+                    observe('reference')
                     baseline_sources |= {att.get(k) for k in ("src", "vSrc", "iSrc") if att.get(k)}
                     time.sleep(0.1)
                     continue
@@ -3082,11 +3110,10 @@ class MuseEngine:
                     ext = self._pick_ext(mime, url, expect)
                     name = f"{uuid.uuid4().hex}{ext}"
                     dst = os.path.join(self.cfg.media_dir, name)
-                    with open(dst, "wb") as f:
-                        f.write(data)
                     kind = "video" if ext in (".mp4", ".webm", ".mov") else "image"
                     if expect == "video" and kind != "video":
                         raise MuseGenerationError(f"期望生成视频，但提取成品类型为图片 ({ext})，拒绝以图片冒充视频交付")
+                    self._publish_media(dst, data=data, digest=digest, video=expect == 'video')
                     # 真实时长用于按秒扣视频额度：拿不到就留空，由上层按请求时长兜底。
                     dur_sec = None
                     if kind == "video":
@@ -3101,24 +3128,54 @@ class MuseEngine:
                             "via": "blob", "attachment": att.get("tid"),
                             "w": out_w, "h": out_h, "duration_sec": dur_sec}
 
-                path = self._download_fallback(selected_src)
-                if not path:
-                    raise MuseGenerationError("已生成但未能取回文件")
+                observe('download')
+                if expect == 'video':
+                    # Trigger download only once. Re-read the original task's card
+                    # if the file is still being published or its source changes.
+                    remaining = max(0, deadline - time.monotonic())
+                    path = None
+                    if not read_retries and remaining:
+                        try:
+                            path = self._download_fallback(selected_src, timeout=min(180, remaining))
+                        except (OSError, TimeoutError):
+                            observe('read_failed')
+                    if not path:
+                        if read_retries >= 3:
+                            raise MuseResultUnavailable('已生成但未能取回文件，请核对原任务')
+                        if not checking and late_window and deadline - time.monotonic() < 30:
+                            checking = True
+                            deadline += late_window
+                            observe('checking', late_window)
+                        delay = min(2 ** (read_retries + 1), deadline - time.monotonic())
+                        if delay <= 0:
+                            raise MuseResultUnavailable('已生成但未能取回文件，等待时限已到')
+                        read_retries += 1
+                        observe('retry_read')
+                        if stop_event is None:
+                            time.sleep(delay)
+                        elif stop_event.wait(delay):
+                            raise MuseGenerationError('任务已取消')
+                        continue
+                else:
+                    path = self._download_fallback(selected_src)
+                    if not path:
+                        raise MuseGenerationError("已生成但未能取回文件")
                 with open(path, "rb") as f:
                     digest = hashlib.sha256(f.read()).hexdigest()
                 if digest in upload_hashes:
                     os.remove(path)
                     log.warning("下载到的文件是本次上传的参考素材，忽略并继续等待")
+                    observe('reference')
                     baseline_sources |= {att.get(k) for k in ("src", "vSrc", "iSrc") if att.get(k)}
                     time.sleep(0.1)
                     continue
                 ext = os.path.splitext(path)[1].lower() or ".bin"
                 name = f"{uuid.uuid4().hex}{ext}"
                 dst = os.path.join(self.cfg.media_dir, name)
-                shutil.move(path, dst)
                 kind = "video" if ext in (".mp4", ".webm", ".mov") else "image"
                 if expect == "video" and kind != "video":
                     raise MuseGenerationError(f"期望生成视频，但下载成品类型为图片 ({ext})，拒绝以图片冒充视频交付")
+                self._publish_media(dst, source=path, digest=digest, video=expect == 'video')
                 dur_sec = None
                 if kind == "video":
                     try:
@@ -3138,7 +3195,27 @@ class MuseEngine:
                 # 免得残留对话框里的旧视频被下一个任务当成结果。
                 if att.get("viewer"):
                     self._close_viewer()
+        if read_retries:
+            raise MuseResultUnavailable('已生成但未能取回文件，等待时限已到')
         raise MuseGenerationError("页面只返回了本次上传的参考素材，未出现新的生成结果")
+
+    @staticmethod
+    def _publish_media(dst, *, digest, video, data=None, source=None):
+        # Persist the identity before publishing. A crash can leave an unused
+        # receipt, but a partially written file must never appear as a result.
+        staging = dst + '.part'
+        try:
+            if source is not None:
+                shutil.move(source, staging)
+            else:
+                with open(staging, 'wb') as stream:
+                    stream.write(data)
+            if video:
+                observe('receipt', (os.path.basename(dst), os.path.getsize(staging), digest))
+            os.replace(staging, dst)
+        finally:
+            if os.path.exists(staging):
+                os.remove(staging)
 
     @staticmethod
     def _pick_ext(mime: str, url: str, expect: str) -> str:

@@ -103,3 +103,6 @@ nav.tabs .nav-group{padding-block:10px 4px}
 .filters #favoritesOnly{flex:none;accent-color:var(--accent);width:17px;height:17px}
 .tile .favorite{margin-top:8px}.tile .favorite[aria-pressed=true]{color:var(--warn);border-color:var(--warn)}
 #tab-tasks .card-bar-right{flex-wrap:wrap}
+
+.diagnosis{margin:14px 0;padding:14px;border:1px solid var(--line2);border-radius:10px;background:var(--bg2);font-variant-numeric:tabular-nums}
+.diagnosis p{margin:8px 0}.diagnosis small{color:var(--muted)}

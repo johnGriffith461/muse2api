@@ -37,7 +37,7 @@ def load_waiter(path):
                      keywords=[], body=[ast.Pass()], decorator_list=[]),
         ast.ClassDef(name="Waiter", bases=[], keywords=[], body=methods, decorator_list=[]),
     ], type_ignores=[])
-    scope = {"re": re, "json": json,
+    scope = {"re": re, "json": json, "observe_media_reply": lambda text: None,
              "log": SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None,
                                     debug=lambda *a, **k: None)}
     exec(compile(ast.fix_missing_locations(module), str(path), "exec"), scope)

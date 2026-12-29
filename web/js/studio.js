@@ -128,7 +128,11 @@ function taskRow(task){
   const slow = running && elapsed>180 ? ' · 耗时较长' : '';
   const watch = watches.get(task.kind);
   const lost = running && watch?.id === task.id && watch.failures;
-  const label = lost ? '查询暂时中断' : labels[status] || '状态未知';
+  const checking = running && task.diagnostics?.attempts?.some(a=>a.events?.checking && !a.end);
+  let label = labels[status] || '状态未知';
+  if (lost) label = '查询暂时中断';
+  else if (checking) label = '正在核对原任务成片';
+  else if (videoResultUncertain(task)) label = '未取回成片 · 结果待核实';
   const tone = status === 'failed' ? 'bad' : running ? 'warn' : 'ok';
   const result = matchStatus(task,'succeeded') && mediaError ? mediaError : m ? fileActions(m) : isMissing(task) ? '文件已清理' : '';
   return `<article class="task-row" data-id="${esc(task.id)}">
@@ -156,6 +160,43 @@ function failureKind(message){
   if (/服务|HTTP 5\d\d/i.test(message)) return '服务异常';
   return '生成失败';
 }
+function diagnosticPanel(task){
+  const data = task.diagnostics;
+  const failed = _normTaskStatus(task.status)==='failed';
+  if (task.kind!=='video' || (!data && !failed)) return '';
+  const labels = {awaiting_file:'上游回复已生成，继续等待视频附件',retry_read:'重新读取原任务附件',checking:'进入附加等待，仅核对原任务成片',channel_busy:'上游回复通道繁忙',reported_retry:'上游称已重试，受理情况未知',waiting:'开始等待附件',activity:'观察到处理活动',reply:'检测到新回复',candidate:'发现候选附件',read_failed:'附件读取失败',reference:'排除重复的参考素材',download:'尝试下载文件',success:'成功取回',busy:'上游反馈繁忙',no_result:'等待超时，未检测到新成片',retrieval:'发现附件，取回失败',delivery:'未确认送达',timeout:'处理超时',quota:'上游反馈额度耗尽',queue:'排队超时',cancelled:'已取消',deadline:'生成时限已到',limit:'已达到尝试次数上限',short:'剩余时间不足',rejected:'请求被拒绝',unavailable:'无法开始下一次尝试',other:'其他异常'};
+  const outcome = task.recovered ? '<p>已按任务回执核对文件并恢复成片。</p>' :
+    videoResultUncertain(task) ? '<p>服务未取回成片，上游最终结果未知。请先查看媒体库，再决定是否重新生成。</p>' : '';
+  const legacy = value=>{
+    const msg = String(value?.message || value || '');
+    if (msg.includes('未出现新的生成结果')) return labels.no_result;
+    if (msg.includes('未能取回文件')) return labels.retrieval;
+    if (msg.includes('媒体服务暂时不可用')) return labels.busy;
+    return msg ? failureKind(msg) : '无记录';
+  };
+  if (!data){
+    const final = legacy(task.last_error);
+    const summary = legacy(task.error);
+    return `<section class="diagnosis"><b>历史诊断 · ${Number(task.attempt)||'未知'} 次尝试</b>${outcome}
+      <p>任务摘要 · ${summary}</p>${final!==summary?`<p>最后一次尝试 · ${final}</p>`:''}
+      <small>历史任务未保存各次起止时间和停止原因。</small></section>`;
+  }
+  const delayed = data.attempts.some(a=>a.events.reported_retry) && failed;
+  const parallel = data.attempts.some(item=>item.lane>1);
+  const lane = n=>parallel?'并行 '+Number(n)+' · ':'';
+  const rows = data.attempts.map(item=>{
+    const result = item.result ? labels[item.result] : data.finished?'结束状态未知':'处理中';
+    const marks = Object.entries(item.events).map(([key,ts])=>`<li>${esc(labels[key])}<time>${fmtTime(ts).slice(11)}</time></li>`).join('');
+    return `<p><b>${lane(item.lane)}第 ${Number(item.number)} 次 · ${esc(result)}</b></p>
+      <div>${fmtTime(item.start)} → ${item.end?fmtTime(item.end):'—'}</div>
+      <div>开始时剩余 ${secondsText(item.remaining)} · 本次耗时 ${secondsText(item.elapsed)}</div>
+      ${item.extra_seconds?`<div>额外核对时限 ${secondsText(item.extra_seconds)}</div>`:''}
+      ${marks?`<ol class="timeline">${marks}</ol>`:''}`;
+  }).join('');
+  const stops = Object.entries(data.stops).map(([n,reason])=>`<div>${lane(n)}停止原因 · ${esc(labels[reason])}</div>`).join('');
+  return `<section class="diagnosis"><b>生成诊断 · 基础时限 ${secondsText(data.budget)}</b>${outcome}${rows}${stops}
+    ${delayed?'<p>上游曾回复正在重试。请先核对原任务结果，避免重复生成。</p>':''}</section>`;
+}
 function taskDetails(task){
   const view = {id:task.id,kind:task.kind,status:task.status,prompt:task.prompt,...params(task),created_at:task.created_at,
     queue_elapsed:task.queue_elapsed,elapsed:task.elapsed,total_elapsed:task.total_elapsed,filename:fileOf(task),progress:task.progress};
@@ -165,9 +206,10 @@ function taskDetails(task){
     <p class="subtle">任务 ID · ${esc(task.id)}</p><p class="prompt-full" data-no-i18n>${esc(task.prompt)}</p>
     <p>画幅 ${esc(view.automatic ? '未指定' : view.size || '未知')} ${task.kind==='video'?` · 生成时长 ${secondsText(view.duration)}</p><p id="videoDimensions">成片 ${secondsText(actual)}`:''}</p>
     <p>排队 ${secondsText(task.queue_elapsed)} · 处理 ${secondsText(task.elapsed)} · 总耗时 ${secondsText(task.total_elapsed)}</p>
-    ${task.progress===40?'<p>40% 为处理阶段标记</p>':''}
+    ${task.progress===40?'<p>40% · 已检测到新回复，渲染进度未知</p>':''}
     ${taskTimeline(task)}
-    ${_normTaskStatus(task.status)==='failed'?`<p class="problem">${failureKind(error)} · ${esc(error || '暂无错误详情')}</p>`:''}
+    ${diagnosticPanel(task)}
+    ${_normTaskStatus(task.status)==='failed' && (task.kind!=='video' || task.diagnostics || !task.last_error)?`<p class="problem">${task.kind==='video'?'任务摘要':'错误详情'} · ${esc(error.split('本次未生成媒体:')[0] || '暂无错误详情')}</p>`:''}
     <details><summary>任务 JSON（业务字段）</summary><pre data-no-i18n>${esc(JSON.stringify(view,null,2))}</pre></details>
     <div class="actions"><button data-reuse>带回创作</button><button class="ghost" data-recheck>重新查询状态</button><button class="danger" data-remove>删除记录</button></div></div>`;
   $('taskDialog').showModal();

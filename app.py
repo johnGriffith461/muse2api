@@ -56,7 +56,7 @@ from config import API_KEY_FROM_ENV, CFG
 from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     MAX_REFERENCE_IMAGES, MAX_REFERENCE_TOTAL_BYTES,
                     REFERENCE_MIME_EXT, MuseAttachmentRejectedError, MuseAuthError,
-                    MuseEngine, MuseGenerationError,
+                    MuseEngine, MuseGenerationError, MuseResultUnavailable,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
 from engine import MuseDeliveryError, MuseProxyError, MuseQuotaExhaustedError, MuseServiceBusyError, MuseSessionUnavailable
 import shutil
@@ -68,7 +68,8 @@ from store import (
     min_expiry,
     needs_one_tap_renewal,
 )
-from generation_timing import QueuePolicy, QueueSettings, TaskTiming
+from generation_timing import (QueuePolicy, QueueSettings, TaskTiming, TaskDiagnostics,
+                               current_attempt, diagnostic_reason, verified_video)
 from proxy import normalize_server, request_proxy_context, split_proxy_url
 from thumbnails import (VIDEO_FORMATS, ThumbnailUnavailable, clear_thumbnail,
                         source_version, video_thumbnail)
@@ -1480,7 +1481,7 @@ def _run_generation(prompt: str, kind: str, timeout: int,
                     reference_image: str | None = None,
                     reference_images: list[str] | None = None,
                     on_acquired=None, on_account=None, on_queue=None, on_error=None,
-                    clip_seconds: int | None = None) -> tuple[dict, str | None]:
+                    clip_seconds: int | None = None, diagnostics=None) -> tuple[dict, str | None]:
     if not any(a.get("enabled", True) and a.get("cookies") for a in store.accounts):
         raise MuseGenerationError("没有可用的生成账号，请检查账号池")
     queue_timeout = QUEUE_POLICY.settings()["queue_timeout"]
@@ -1495,14 +1496,14 @@ def _run_generation(prompt: str, kind: str, timeout: int,
         # Both slots now belong to the two parallel attempts, which release them.
         return _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image,
                                       reference_images, on_acquired, on_account, on_queue,
-                                      on_error, queued, queue_timeout, clip_seconds)
+                                      on_error, queued, queue_timeout, clip_seconds, diagnostics)
     try:
         return _run_generation_locked(prompt, kind, timeout, account_id,
                                       on_progress, reference_image, reference_images,
                                       on_acquired=on_acquired, on_account=on_account,
                                       on_queue=on_queue, on_error=on_error,
                                       queued=queued, queue_timeout=queue_timeout,
-                                      clip_seconds=clip_seconds)
+                                      clip_seconds=clip_seconds, diagnostics=diagnostics)
     finally:
         GEN_LOCK.release()
 
@@ -1530,7 +1531,7 @@ def _hedge_error(errors: list[BaseException]) -> BaseException:
 
 def _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image, reference_images,
                            on_acquired, on_account, on_queue, on_error, queued, queue_timeout,
-                           clip_seconds=None):
+                           clip_seconds=None, diagnostics=None):
     """Run one video on two accounts at once; the first delivered video wins.
 
     The caller already holds two GEN_LOCK slots; each branch releases one.
@@ -1579,7 +1580,7 @@ def _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image, 
                 on_queue=on_queue if index == 0 else None,
                 on_error=on_error, queued=queued if index == 0 else 0.0,
                 queue_timeout=queue_timeout if index == 0 else VIDEO_HEDGE_LEASE_TIMEOUT,
-                stop_event=stops[index], clip_seconds=clip_seconds)
+                stop_event=stops[index], clip_seconds=clip_seconds, diagnostics=diagnostics, lane=index+1)
             ok = True
             results.put((index, True, res))
         except BaseException as exc:  # noqa: BLE001 - reported to the waiting caller
@@ -1621,8 +1622,12 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     deadline=None, on_acquired=None, on_account=None,
                     on_queue=None, on_error=None, queued=0.0, queue_timeout=None,
                     stop_event: threading.Event | None = None,
-                    clip_seconds: int | None = None) -> tuple[dict, str | None]:
+                    clip_seconds: int | None = None, diagnostics=None, lane=1) -> tuple[dict, str | None]:
     """clip_seconds: 本次请求的视频时长，用于按秒扣视频额度。"""
+    def trace(stage, value=None):
+        if diagnostics is not None:
+            diagnostics.event(lane, stage, value)
+
     def cancelled() -> bool:
         return stop_event is not None and stop_event.is_set()
 
@@ -1676,6 +1681,7 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 delivery_used += 1
                 attempt_limit += 1
             if attempt >= attempt_limit:
+                trace('stop', 'limit')
                 break
             if cancelled():
                 raise MuseCancelledError("另一路并行生成已先出片，本路已取消")
@@ -1683,12 +1689,15 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
             # Region-specific video unavailability is per-account/per-exit, so fail over when unpinned.
             if (isinstance(last_exc, (MuseModelRefusalError, MuseAttachmentRejectedError)) and not region_hit) or time.monotonic() >= deadline:
                 if last_exc is not None:
+                    trace('stop', 'deadline' if time.monotonic() >= deadline else 'rejected')
                     break
                 raise MuseGenerationError("生成时限已到（不含排队时间），已停止等待")
             if (quota_hit or region_hit or delivery_hit) and deadline - time.monotonic() < 60:
+                trace('stop', 'short')
                 break
             if busy:
                 if deadline - time.monotonic() < BUSY_RETRY_DELAY + BUSY_RETRY_MIN_REMAINING:
+                    trace('stop', 'short')
                     break
                 log.warning("Muse 媒体服务暂时不可用，%.0f 秒后第 %d 次重试", BUSY_RETRY_DELAY, attempt + 1)
                 if stop_event is not None:
@@ -1710,9 +1719,11 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                             avoid_proxies=None if busy else tried_proxies,
                             clip_seconds=clip_seconds)
                 except (MuseAuthError, MuseGenerationError) as lease_err:
+                    trace('stop', 'unavailable')
                     raise (lease_err if isinstance(lease_err, MuseQuotaExhaustedError) else last_exc)
                 cur_acc = alt
                 if not alt or (old_id and alt["id"] == old_id and not busy):
+                    trace('stop', 'unavailable')
                     break
                 if quota_hit:
                     log.info("【额度换号】原账号 %s 已冷却，自动切换新账号 %s 继续生成", old_id, cur_acc["id"])
@@ -1722,6 +1733,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 elif delivery_hit:
                     log.info("【送达换号】原账号 %s 未确认送达，已切换新账号 %s（优先避开同代理出口）继续生成",
                              old_id, cur_acc["id"])
+            delivered = False
+            trace('begin', (attempt + 1, deadline - time.monotonic()))
             _generation_callback(on_account, cur_acc["id"], attempt + 1)
             try:
                 _bind_account_proxy(cur_acc)
@@ -1740,10 +1753,17 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     engine_kwargs["reference_images"] = refs
                 if stop_event is not None:
                     engine_kwargs["stop_event"] = stop_event
-                res = engine.generate(cur_acc["cookies"], prompt, expect=kind,
-                                      timeout=remaining, expires=cur_acc.get("cookies_exp"),
-                                      account_id=cur_acc["id"], on_progress=on_progress,
-                                      reference_image=reference_image, **engine_kwargs)
+                if diagnostics and kind == 'video':
+                    engine_kwargs['late_window'] = diagnostics.late_window(remaining)
+                token = current_attempt.set(trace if diagnostics else None)
+                try:
+                    res = engine.generate(cur_acc["cookies"], prompt, expect=kind,
+                                          timeout=remaining, expires=cur_acc.get("cookies_exp"),
+                                          account_id=cur_acc["id"], on_progress=on_progress,
+                                          reference_image=reference_image, **engine_kwargs)
+                finally:
+                    current_attempt.reset(token)
+                delivered = True
                 store.mark(cur_acc["id"], True, "")
                 if kind == "video":
                     # 按真实时长记账：30 秒视频吃三次 10 秒的额度，
@@ -1751,8 +1771,16 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     res["video_completed_at"] = store.record_video_success(
                         cur_acc["id"], res.get("duration_sec") or clip_seconds)
                 _sync_cookies(cur_acc["id"])
+                trace('success')
                 return res, cur_acc["id"]
             except Exception as exc:  # noqa: BLE001 - dispatched below
+                trace('failure', diagnostic_reason(exc))
+                if isinstance(exc, MuseResultUnavailable):
+                    trace('stop', 'retrieval')
+                    raise
+                if delivered and kind == 'video' and diagnostics:
+                    # A bookkeeping failure after retrieval must not send a second request.
+                    raise
                 if cancelled():
                     raise MuseCancelledError("另一路并行生成已先出片，本路已取消") from exc
                 if isinstance(exc, MuseServiceBusyError):
@@ -2101,6 +2129,19 @@ async def images_edits(request: Request, _=Depends(auth)):
 
 
 # ------------------------- 生视频（异步任务） -------------------------
+def _video_result(res):
+    url = media_url(res["filename"])
+    return dict(status="completed", progress=100, url=url, video={"url": url}, error=None,
+                result=dict(url=url, filename=res["filename"], bytes=res["size"], kind="video"))
+
+
+def _recover_video(task):
+    result = verified_video(task, CFG.media_dir)
+    if result:
+        return dict(**_video_result(result), recovered=True)
+    return None
+
+
 @app.post("/v1/videos")
 @app.post("/v1/videos/generations")
 async def create_video(req: VideoRequest, _=Depends(auth)):
@@ -2134,6 +2175,7 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
 
     def worker():
         timing = TaskTiming(store, task["id"])
+        diagnostics = TaskDiagnostics(store, task["id"], timeout, allow_late=req.timeout is None)
         def _on_acquired():
             timing.acquired()
             store.update_task(task["id"], progress=15)
@@ -2143,18 +2185,16 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
             res, acc_id = _run_generation(prompt, "video", timeout, on_progress=prog_cb,
                                           reference_images=ref_images, on_acquired=_on_acquired, on_account=timing.account,
                 on_queue=timing.queued, on_error=timing.error,
-                clip_seconds=video_seconds(req_dur))
-            vurl = media_url(res["filename"])
-            store.update_task(task["id"], status="completed", progress=100, account=acc_id,
-                              **timing.finish(),
-                              video_completed_at=res.get("video_completed_at"), url=vurl,
-                              video={"url": vurl},
-                              result={"url": vurl,
-                                      "filename": res["filename"],
-                                      "bytes": res["size"], "kind": res["kind"]})
+                clip_seconds=video_seconds(req_dur), diagnostics=diagnostics)
+            store.update_task(task["id"], **_video_result(res), account=acc_id,
+                              **timing.finish(), diagnostics=diagnostics.finish(),
+                              video_completed_at=res.get("video_completed_at"))
         except Exception as exc:  # noqa: BLE001
-            store.update_task(task["id"], status="failed",
-                              **timing.finish(), error=str(exc))
+            detail = diagnostics.finish(exc)
+            current = store.get_task(task["id"])
+            if current and current.get("status") in ("queued", "processing"):
+                outcome = _recover_video(current) or dict(status="failed", error=str(exc))
+                store.update_task(task["id"], **outcome, **timing.finish(), diagnostics=detail)
 
     threading.Thread(target=worker, daemon=True).start()
     return {"id": task["id"], "task_id": task["id"], "object": "video.task", "status": "queued",
@@ -4187,8 +4227,13 @@ async def admin_repo_push(payload: dict = Body(default={}), _=Depends(auth)):
 @app.on_event("startup")
 async def _startup():
     for task in list(store.tasks.values()):
+        if task.get("kind") == "video":
+            restored = _recover_video(task)
+            if restored:
+                store.update_task(task["id"], **restored)
+                continue
         if task.get("kind") in ("image", "video") and task.get("status") in ("queued", "processing"):
-            store.update_task(task["id"], status="failed", error="服务重启中断了任务，请重新提交")
+            store.update_task(task["id"], status="failed", error="服务重启中断了任务，请先核对成片再决定是否重新提交")
     if _seed_overload_from_tasks(store.list_tasks(200)):
         log.warning("【并行生成】最近的任务遇到过 muse.ai 过载，视频将先按并行模式生成")
     _init_api_key()
