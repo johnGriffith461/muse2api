@@ -141,6 +141,13 @@ class TaskDiagnostics:
                 elif stage == 'checking':
                     row['extra_seconds'] = value
                     row['events'].setdefault(stage, now)
+                elif stage == 'duration_check':
+                    requested, actual, best = value
+                    row['events'].setdefault(stage, now)
+                    check = row.setdefault('duration_check', dict(requested_seconds=requested, samples=[]))
+                    check['best_seconds'] = best
+                    if len(check['samples']) < 12:
+                        check['samples'].append(dict(at=now, seconds=actual))
                 elif stage in ('success', 'failure'):
                     row.update(end=now, elapsed=round(time.monotonic()-start, 1), result=value or stage)
                     del self.active[lane]
@@ -209,6 +216,15 @@ def _measured_duration(path, size, modified_ns):
     return None
 
 
+def duration_status(requested, actual):
+    if not actual or not isinstance(requested, (int, float)) or requested <= 0:
+        return 'unknown'
+    difference = round(actual - requested, 3)
+    if abs(difference) <= 0.5:
+        return 'match'
+    return 'short' if difference < 0 else 'long'
+
+
 def video_quality(task, directory):
     """Inspect the file without changing generation status or triggering another job."""
     import media_library
@@ -230,12 +246,9 @@ def video_quality(task, directory):
             actual = _measured_duration(path, info.st_size, info.st_mtime_ns)
     except OSError:
         pass
-    quality = dict(requested_seconds=requested, actual_seconds=actual, status='unknown')
-    if actual and isinstance(requested, (float, int)) and requested > 0:
-        difference = round(actual - requested, 3)
-        quality.update(difference_seconds=difference, status='match')
-        if abs(difference) > 0.5:
-            quality['status'] = 'short' if difference < 0 else 'long'
+    quality = dict(requested_seconds=requested, actual_seconds=actual, status=duration_status(requested, actual))
+    if quality['status'] != 'unknown':
+        quality['difference_seconds'] = round(actual - requested, 3)
     return quality
 
 
@@ -254,7 +267,8 @@ def video_phases(task):
         ('first_reply', marks.get('waiting'), marks.get('reply')),
         ('await_media', marks.get('reply'), card or candidate),
         ('preview_to_source', card, candidate),
-        ('save', candidate, marks.get('published')),
+        ('duration_check', marks.get('duration_check'), marks.get('duration_selected')),
+        ('save', marks.get('duration_selected') or candidate, marks.get('published')),
     ):
         if start and end and end >= start:
             phases[key] = round(end-start, 3)

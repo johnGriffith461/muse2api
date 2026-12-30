@@ -107,13 +107,20 @@ async function toggleNotifications(){
   }
   notificationLabel();
 }
+function durationWarning(task){
+  const q = task.quality;
+  if (!q || !['short','long'].includes(q.status)) return '';
+  return '片长偏差 · 要求 '+q.requested_seconds+' 秒，实测 '+q.actual_seconds+' 秒';
+}
 function notifyResult(state,task){
   if (!state.tracking || state.done) return;
   state.tracking = false;
   const failed = _normTaskStatus(task.status)==='failed';
-  const message = videoResultUncertain(task) ? '未取回成片，请先核对原任务' :
+  const warning = durationWarning(task);
+  const message = warning ? warning+'，请核对原片' :
+    videoResultUncertain(task) ? '未取回成片，请先核对原任务' :
     failed?'任务失败，请查看详情':'任务已完成，可预览或下载';
-  toast(message,failed?'warn':'ok');
+  toast(message,failed || warning?'warn':'ok');
   if (!readStudio('notify') || typeof Notification==='undefined' || Notification.permission!=='granted') return;
   try {
     const notice = new Notification('Muse2API · '+(state.kind==='video'?'视频':'图片'),{body:message,tag:task.id});

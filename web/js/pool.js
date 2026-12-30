@@ -103,7 +103,7 @@ function proxyStatus(account){
 
 const healthLabels = {
   healthy:'正常', login:'需要重新登录', rate_limited:'请求受限', verification:'需要人工验证',
-  restricted:'账号受限', network:'网络异常', unknown:'状态未知'
+  restricted:'账号受限', network:'网络异常', workspace:'工作区暂不可用', unknown:'状态未知'
 };
 
 function healthDetails(h){
@@ -119,18 +119,21 @@ function healthDetails(h){
 }
 
 function renderHealth(guard){
-  const paused = !!guard?.paused;
+  const cooling = !!guard?.batch_until;
+  const paused = cooling || accounts.some(account => account.enabled && account.health?.paused);
   const badge = $('keepaliveBadge');
-  badge.textContent = paused ? '异常账号已暂停' : '自动检查 · 每 15 分钟';
+  badge.textContent = cooling ? '批量检查冷却中' : paused ? '异常账号已暂停' : '自动检查 · 每 15 分钟';
   badge.className = 'badge ' + (paused ? 'warn' : 'ok');
-  $('btnKeepaliveAll').disabled = false;
+  $('btnKeepaliveAll').disabled = cooling;
   const counts = Object.entries(guard?.counts || {}).filter(([kind]) => kind !== 'healthy')
     .map(([kind,n]) => (healthLabels[kind] || '状态未知') + ' ' + n);
   const cause = guard?.reason === 'rate_limited' ? '检测到请求受限（429）'
     : '多个账号集中出现“' + (healthLabels[guard?.reason] || '状态未知') + '”';
   const alert = $('accountHealth');
   alert.style.display = counts.length || paused ? '' : 'none';
-  alert.textContent = [counts.join(' · '), paused ? cause + '，异常账号已暂停自动检查（健康号照常保活）。请先在官网核对异常账号状态。' : '']
+  const notice = cooling ? cause + '，批量检查暂停至 ' + fmtTime(guard.batch_until)
+    : paused ? '异常账号已暂停自动检查和任务分配，请先在官网核实' : '';
+  alert.textContent = [counts.join(' · '), notice]
     .filter(Boolean).join('。');
 }
 
@@ -183,7 +186,7 @@ async function loadPool(){
       const color = state==='healthy' ? 'ok' : state==='restricted' ? 'bad' : 'warn';
       const badge = !a.enabled ? '<span class="badge mute">已禁用</span>'
         : '<span class="badge '+color+'">'+(healthLabels[state] || '状态未知')+'</span>';
-      const stopped = !!health?.paused;
+      const stopped = !!health?.paused || !!guard?.batch_until || !a.enabled;
       // 两套独立的墙：周 tokens 用尽会冻结全部能力，视频秒数只挡视频。
       // 分开显示，否则用户看到一个"冷却"根本不知道还能不能出图。
       const qcool = (a.enabled && a.quota_cooldown_left > 0)
@@ -418,6 +421,8 @@ async function keepaliveAll(){
     const r = await api('/admin/accounts/keepalive?force=true', {method:'POST'});
     if (r.status === 'busy') {
       toast('保活任务正在后台运行中，请稍候查看', 'warn');
+    } else if (r.health_guard?.batch_until) {
+      toast('批量检查暂停至 ' + fmtTime(r.health_guard.batch_until), 'warn');
     } else if (r.health_guard?.paused) {
       toast(`异常账号已暂停；健康号已检查 ${r.success_count || 0} 个，跳过 ${r.skipped_count || 0} 个`, 'warn');
     } else {

@@ -157,6 +157,7 @@ def fetch_code(email: str, code_url: str) -> dict:
         "code": str(data.get("code") or "").strip(),
         "subject": str(data.get("subject") or ""),
         "received_at": str(data.get("received_at") or ""),
+        "checked_at": str(data.get("checked_at") or ""),
         "status": str(data.get("status") or obj.get("status") or ""),
     }
 
@@ -197,13 +198,19 @@ def _parse_received_at(raw: str) -> float:
     return 0.0
 
 
-def wait_code(email: str, code_url: str, since: float) -> str:
+def wait_code(email: str, code_url: str, since: float,
+              baseline: str = "") -> str:
     """轮询直到拿到一个 since 之后到达的 6 位码。
 
     since 必须真正参与判断：取码接口返回的是「最新一封邮件」，
     如果不比较时间，这个邮箱历史上的旧验证码会被当成新码填进去，
     白跑一轮并且可能触发一次失败尝试。时间为空/无法解析时放行
     （宁可退回旧行为，也不要卡死在永远等不到码上）。
+
+    baseline 是「提交邮箱之前」取到的最新验证码。取码站的 received_at
+    并不总是 UTC：实测有比真实 UTC 快 2 小时的情况（13:08:21 实际是
+    11:08:21），只靠时间戳比较会把上一轮的旧码当成新码填进去，直接把
+    这次登录废掉。所以优先用「码变了没有」判断，时间戳只作兜底。
     """
     deadline = time.time() + CODE_WAIT_SEC
     last_note = 0.0
@@ -217,14 +224,23 @@ def wait_code(email: str, code_url: str, since: float) -> str:
             continue
         code = info["code"]
         if re.fullmatch(r"\d{4,8}", code):
-            got_at = _parse_received_at(info["received_at"])
-            if got_at and since and got_at < since - 5:
-                # 早于本次提交的码：是历史邮件，跳过继续等
+            if baseline and code == baseline:
                 stale_hits += 1
                 if stale_hits == 1:
-                    say(f"    跳过一封旧验证码（{info['received_at']}），继续等待新邮件…")
+                    say(f"    验证码还是上一轮的（{info['received_at'] or '时间未知'}），继续等新邮件…")
                 time.sleep(CODE_POLL_SEC)
                 continue
+            if not baseline:
+                # 没有基线时才退回时间戳判断；取码站时钟偏快时
+                # got_at 会明显大于当前时间，此时不能拿它比。
+                got_at = _parse_received_at(info["received_at"])
+                skew_ok = bool(got_at) and got_at <= time.time() + 60
+                if skew_ok and since and got_at < since - 5:
+                    stale_hits += 1
+                    if stale_hits == 1:
+                        say(f"    跳过一封旧验证码（{info['received_at']}），继续等待新邮件…")
+                    time.sleep(CODE_POLL_SEC)
+                    continue
             # 日志只印掩码：明文验证码一旦随日志外流，等于把号送人
             say(f"    拿到验证码：{code[:2]}****（{info['received_at'] or '时间未知'}）")
             return code
@@ -1046,6 +1062,18 @@ def login_one(page: Page, email: str, code_url: str, ws: WS,
     if not wait_login_form(page, 20):
         return {"status": "fail", "note": "登录表单没出现"}
 
+    # 提交邮箱之前先记下邮箱里「当前最新的一封验证码」。
+    # 之后只要码没变，就说明新邮件还没到——比拿收到的邮件时间戳
+    # 和本机时钟比更可靠（取码站时钟实测会快 2 小时）。
+    baseline = ""
+    if code_url:
+        try:
+            baseline = fetch_code(email, code_url).get("code") or ""
+        except Exception:  # noqa: BLE001
+            baseline = ""
+        if baseline:
+            say(f"  → 当前最新验证码（旧）：{baseline[:2]}****，等新邮件")
+
     if not try_type(page, EMAIL_SELECTORS, email):
         return {"status": "fail", "note": "找不到邮箱输入框"}
     say(f"  → 填入邮箱 {email}")
@@ -1099,7 +1127,7 @@ def login_one(page: Page, email: str, code_url: str, ws: WS,
 
         say("  → 等待邮箱验证码")
         try:
-            code = wait_code(email, code_url, time.time())
+            code = wait_code(email, code_url, time.time(), baseline=baseline)
         except Exception as exc:  # noqa: BLE001
             return {"status": "fail", "note": f"取码失败：{exc}"}
         if not try_type(page, CODE_SELECTORS, code):
@@ -1666,8 +1694,28 @@ def main() -> int:
                 r = {"status": "fail", "note": f"异常：{exc}"}
 
             if r["status"] == "ok":
+                # 登录成功 ≠ 会话已完全落地：OIDC 回调后 muse.ai 还要再发一轮
+                # hatch_vml / __Host-hatch_one_tap。实测只抓 hatch_sess 就上传，
+                # 服务端 /api/session 会返回 unavailable（工作区未分配），
+                # 号看起来"登录成功"却验活失败。这里等关键 cookie 到齐再抓。
+                # 同时保留「含 hatch_sess 的最全快照」：OIDC 跳转过程中
+                # hatch_sess 可能被短暂清掉，只读最后一刻会抓空。
+                best: dict = {}
+                settle_deadline = time.time() + 25
+                while time.time() < settle_deadline:
+                    try:
+                        probe = read_context_cookies(ws, ctx_id)
+                    except Exception:  # noqa: BLE001
+                        probe = {}
+                    if probe and "hatch_sess" in probe and len(probe) >= len(best):
+                        best = probe
+                    if all(n in probe for n in ("hatch_sess", "hatch_vml",
+                                                "__Host-hatch_one_tap")):
+                        best = probe
+                        break
+                    time.sleep(1.0)
                 try:
-                    got = read_context_cookies(ws, ctx_id)
+                    got = best or read_context_cookies(ws, ctx_id)
                 except Exception as exc:  # noqa: BLE001
                     got = {}
                     r = {"status": "fail", "note": f"读 cookie 失败：{exc}"}

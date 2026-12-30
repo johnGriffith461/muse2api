@@ -61,12 +61,13 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     REFERENCE_MIME_EXT, MuseAttachmentRejectedError, MuseAuthError,
                     MuseEngine, MuseGenerationError, MuseResultUnavailable, MuseSubmissionUnknown,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
-from engine import MuseDeliveryError, MuseProxyError, MuseQuotaExhaustedError, MuseServiceBusyError, MuseSessionUnavailable
+from engine import MuseDeliveryError, MuseProxyError, MuseQuotaExhaustedError, MuseServiceBusyError, MuseSessionUnavailable, MuseSessionCheckError
 import shutil
 from store import (
     EPHEMERAL_AUTH_COOKIES,
     Store,
     account_health,
+    account_paused,
     health_guard,
     account_expiry,
     clean_auth_cookies,
@@ -242,6 +243,8 @@ class AccountPoolManager:
                     acc = self.store.get_account(account_id)
                     if not acc or not acc.get("enabled", True):
                         raise MuseAuthError(f"指定账号 {account_id} 不存在或已禁用")
+                    if account_paused(acc):
+                        raise MuseAuthError("指定账号已暂停，请先在官网核实账号状态")
                     if self.store.is_quota_cooling(acc):
                         wake = self.store.format_cooldown_wake(
                             int(acc.get("quota_cooldown_until") or 0))
@@ -273,7 +276,8 @@ class AccountPoolManager:
                         self.busy_accounts.add(acc["id"])
                         return acc
 
-                live = [a for a in self.store.accounts if a.get("enabled", True) and a.get("cookies")]
+                live = [a for a in self.store.accounts if a.get("enabled", True) and a.get("cookies")
+                        and not account_paused(a)]
                 if not live:
                     raise MuseAuthError("没有可用账号，请先在管理页面导入 cookie")
                 if not account_id and all(self.store.is_quota_cooling(a) for a in live):
@@ -347,12 +351,15 @@ def _account_proxy(account: dict):
 
 
 @contextmanager
-def _account_operation(aid: str):
+def _account_operation(aid: str, *, check_health: bool = False):
     """Maintenance and settings share the same account lease as generation."""
     with ACCOUNT_POOL.cond:
         account = store.get_account(aid)
         if not account:
             raise HTTPException(404, "账号不存在")
+        if check_health and (not account.get("enabled", True) or account_paused(account)
+                             or health_guard(store.list_accounts())["batch_until"]):
+            raise HTTPException(409, "检查已暂停，请先在官网核实账号状态")
         if aid in ACCOUNT_POOL.busy_accounts:
             raise HTTPException(409, "账号正在执行任务或检测，请稍后再试")
         ACCOUNT_POOL.busy_accounts.add(aid)
@@ -525,19 +532,9 @@ def _renew_and_persist(acc_id: str, wake_vm: bool = True, force: bool = False) -
                                  synced_at=int(now))
             ot_tag = " · 免密续签30天" if res.get("one_tap_renewed") else ""
             store.touch_keepalive(acc_id, True, f"会话正常{ot_tag} (VM: {res.get('vm_state') or 'RUNNING'})")
-    except MuseAuthError as exc:
-        store.mark(acc_id, False, str(exc))
-        raise
-    except MuseProxyError:
-        raise
     except MuseSessionUnavailable as exc:
         _persist_session_cookies(acc_id, exc.cookies, exc.cookies_exp)
-        # The page load right after must not renew again with the pre-rotation cookie.
-        engine._last_http_renew[acc_id] = now
-        log.warning("HTTP 预续签账号 %s 未分配工作区%s: %s", acc_id,
-                    "（已保存轮换后的 cookie）" if exc.rotated else "", exc)
-    except Exception as exc:
-        log.warning("HTTP 预续签账号 %s 异常: %s", acc_id, exc)
+        raise
     return store.get_account(acc_id)
 
 
@@ -614,8 +611,12 @@ def safe_chat_stream(cookies: dict, prompt: str, expires: dict | None,
                     if cur_id:
                         store.mark(cur_id, False, str(exc))
                     engine.close_current_page()
-                    if yielded:
-                        break
+                    break
+                except MuseSessionCheckError as exc:
+                    if cur_id:
+                        store.touch_keepalive(cur_id, None, f"保活未确认：{str(exc)[:160]}")
+                    last_exc = exc
+                    break
                 except Exception as exc:
                     last_exc = exc
                     try:
@@ -1523,7 +1524,7 @@ def _idle_account_count(kind: str | None = None) -> int:
         busy = set(ACCOUNT_POOL.busy_accounts)
     return sum(1 for a in store.accounts
                if a.get("enabled", True) and a.get("cookies")
-               and a.get("ok") is not False
+               and not account_paused(a)
                and a.get("id") not in busy
                and (kind != "video" or (a.get("video_cooldown_until") or 0) <= now))
 
@@ -1764,6 +1765,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     engine_kwargs["stop_event"] = stop_event
                 if diagnostics and kind == 'video':
                     engine_kwargs['late_window'] = diagnostics.late_window(remaining)
+                if kind == 'video' and clip_seconds:
+                    engine_kwargs['requested_seconds'] = clip_seconds
                 token = current_attempt.set(trace if diagnostics else None)
                 try:
                     res = engine.generate(cur_acc["cookies"], prompt, expect=kind,
@@ -1798,6 +1801,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 if isinstance(exc, MuseServiceBusyError):
                     _note_overload()
                 last_exc = _record_generation_failure(cur_acc, exc, kind=kind)
+                if isinstance(exc, (MuseAuthError, MuseSessionCheckError)):
+                    raise
             if on_error:
                 on_error(str(last_exc))
         # Video callers need the final attempt outcome. Earlier failures stay in diagnostics.
@@ -1822,6 +1827,9 @@ def _is_region_video_refusal(exc: BaseException | None, kind: str = "video") -> 
 
 def _record_generation_failure(cur_acc: dict, exc: Exception, kind: str = "video") -> Exception:
     """Book one failed attempt against its account and return the error to keep."""
+    if isinstance(exc, MuseSessionCheckError):
+        store.touch_keepalive(cur_acc["id"], None, f"保活未确认：{str(exc)[:160]}")
+        return exc
     if isinstance(exc, MuseAuthError):
         store.mark(cur_acc["id"], False, str(exc))
         engine.close_current_page()
@@ -2176,7 +2184,13 @@ def _video_advice(task):
     if status in ('processing', 'queued'):
         return dict(next_action='poll', poll_after=5)
     if status == 'completed':
-        return dict(next_action='download', content_url=f"/v1/videos/{task['id']}/content")
+        advice = dict(next_action='download', content_url=f"/v1/videos/{task['id']}/content")
+        quality = video_quality(task, CFG.media_dir)
+        if quality:
+            advice['quality'] = quality
+            if quality['status'] in ('short', 'long'):
+                advice.update(next_action='review_duration', warning_code='duration_mismatch')
+        return advice
     diagnostics = task.get('diagnostics') or {}
     reason = diagnostics.get('result')
     message = str(task.get('error') or '')
@@ -2379,7 +2393,7 @@ async def _accept_video(req, key, fingerprint):
         raise HTTPException(400, 'timeout 不能为负数')
     live_video_accounts = [
         a for a in store.accounts
-        if a.get("enabled", True) and a.get("cookies") and a.get("ok") is not False
+        if a.get("enabled", True) and a.get("cookies") and not account_paused(a)
     ]
     if live_video_accounts and not store.has_non_cooling_video_account():
         earliest = store.earliest_video_cooldown()
@@ -2592,11 +2606,6 @@ def get_video(task_id: str, _=Depends(auth)):
     phases = video_phases(out)
     if phases:
         out['phase_seconds'] = phases
-    quality = video_quality(out, CFG.media_dir)
-    if quality:
-        out['quality'] = quality
-        if quality['status'] in ('short', 'long'):
-            out.update(next_action='review_duration', warning_code='duration_mismatch')
     out['task_id'] = task_id
     out.pop('video_request_hash', None)
     out.pop('video_request_key', None)
@@ -3306,6 +3315,9 @@ def _quick_verify_account(aid: str) -> dict:
     acc = store.get_account(aid)
     if not acc:
         return {"ok": False, "message": "账号不存在"}
+    if account_paused(acc) or health_guard(store.list_accounts())["batch_until"]:
+        store.touch_keepalive(aid, None, "导入验活未确认：检查已暂停")
+        return {"ok": False, "message": "检查已暂停，请先在官网核实"}
     try:
         with GEN_LOCK:
             engine.start()
@@ -3529,7 +3541,7 @@ async def query_quota(aid: str, _=Depends(auth)):
         raise HTTPException(400, "该账号没有 cookie")
 
     def _probe():
-        with GEN_LOCK, _account_operation(aid) as acc:
+        with GEN_LOCK, _account_operation(aid, check_health=True) as acc:
             engine.start()
             q = engine.quota(acc["cookies"], acc.get("cookies_exp"), account_id=aid)
             if not q.get("found"):
@@ -3545,6 +3557,9 @@ async def query_quota(aid: str, _=Depends(auth)):
     except MuseAuthError as exc:
         store.mark(aid, False, str(exc)[:200])
         raise HTTPException(401, str(exc)) from exc
+    except MuseSessionCheckError as exc:
+        store.touch_keepalive(aid, None, f"测试未确认：{str(exc)[:160]}")
+        raise HTTPException(503, str(exc)) from exc
     except MuseGenerationError as exc:
         raise HTTPException(502, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
@@ -3984,7 +3999,7 @@ KEEPALIVE_STATE = {
 def _probe_account_sync(aid: str, check_quota: bool = False) -> dict:
     """Verify the upstream session through this account's saved route."""
     try:
-        with _account_operation(aid) as acc:
+        with _account_operation(aid, check_health=True) as acc:
             if not acc.get("cookies"):
                 return {"ok": False, "id": aid, "label": acc.get("label", aid), "error": "账号无有效 cookie"}
             quota = None
@@ -4015,6 +4030,8 @@ def _probe_account_sync(aid: str, check_quota: bool = False) -> dict:
                         raise MuseGenerationError("额度面板未读到有效数据；旧缓存未覆盖")
                     quota["checked_at"] = int(time.time())
                     store.update_account(aid, quota=quota)
+                except (MuseSessionCheckError, MuseAuthError):
+                    raise
                 except Exception as qe:  # noqa: BLE001
                     log.warning("读取账号 %s 额度失败: %s", aid, qe)
                 finally:
@@ -4064,9 +4081,10 @@ async def run_keepalive_all(force: bool = False) -> dict:
             for a in accounts:
                 aid = a["id"]
                 label = a.get("label", aid)
-                # 批量保护只冻结「自身已异常」的账号；健康号继续按 48h 租约续期，
-                # 否则一批号卡在待人工核对时，健康号也会被一起拖到租约到期。
-                if account_health(a)["paused"] or not a.get("enabled", True):
+                if guard["batch_until"]:
+                    skipped.append({"id": aid, "label": label, "reason": "批量检查冷却中"})
+                    continue
+                if account_paused(a) or not a.get("enabled", True):
                     reason = "账号待人工核对或已禁用"
                     skipped.append({"id": aid, "label": label, "reason": reason})
                     continue
@@ -4132,6 +4150,8 @@ async def run_keepalive_all(force: bool = False) -> dict:
 
 def _warmup_browser_sync():
     """后台静默预热浏览器与首个可用账号的 WebSocket 隧道，使重启后首条请求也秒回。"""
+    if health_guard(store.list_accounts())["batch_until"]:
+        return
     if getattr(engine, "current_acc_id", None) and engine.page is not None:
         return
     if not GEN_LOCK.acquire(blocking=False):
@@ -4148,6 +4168,12 @@ def _warmup_browser_sync():
         engine.start()
         engine.ensure_page(refreshed["cookies"], refreshed.get("cookies_exp"), account_id=acc["id"])
         log.info("【浏览器预热】账号 %s (%s) 热备标签页与 WebSocket 已就绪", acc.get("label"), acc["id"])
+    except MuseAuthError as exc:
+        if acc:
+            store.mark(acc["id"], False, str(exc))
+    except MuseGenerationError as exc:
+        if acc:
+            store.touch_keepalive(acc["id"], None, f"保活未确认：{str(exc)[:160]}")
     except Exception as exc:  # noqa: BLE001
         log.warning("【浏览器预热】预热异常: %s", exc)
     finally:
@@ -4245,7 +4271,7 @@ async def trigger_keepalive_all(force: bool = True, _=Depends(auth)):
 async def trigger_keepalive_single(aid: str, _=Depends(auth)):
     """手动针对单个账号执行保活续期。"""
     account = store.get_account(aid)
-    if account and account_health(account)["paused"]:
+    if account and (account_paused(account) or health_guard(store.list_accounts())["batch_until"]):
         raise HTTPException(409, "检查已暂停，请先在官网核实登录状态")
     return await asyncio.to_thread(_probe_account_sync, aid, False)
 

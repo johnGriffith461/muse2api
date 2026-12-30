@@ -169,9 +169,10 @@ def _failure_kind(note):
     """Only explicit account restrictions qualify as restricted."""
     for kind, pattern in (
         ("rate_limited", r"\b429\b|too many requests|rate.?limit|请求过于频繁|限流"),
-        ("verification", r"captcha|checkpoint|identity verification|人脸|身份验证|验证身份|真人验证"),
+        ("verification", r"captcha|checkpoint|identity verification|人脸|身份验证|验证身份|真人验证|人机验证"),
         ("restricted", r"account (?:is |has been )?(?:suspended|disabled|banned)|账号已被封禁|账号已停用|账号已受限"),
-        ("login", r"\b401\b|登录已失效|登录过期|会话已失效|请重新登录|认证失败"),
+        ("workspace", r"未分配工作区|工作区暂未分配|工作区暂不可用|status=unavailable|vm_resolution_issue"),
+        ("login", r"\b401\b|登录已失效|登录过期|会话已失效|请重新登录|要求重新登录|认证失败"),
         ("network", r"timeout|timed out|connection|network|代理异常|网络|连接失败|超时"),
     ):
         if re.search(pattern, note or "", re.I):
@@ -215,11 +216,17 @@ def _record_health(account, ok, note, now):
     account["health"] = health
 
 
+def account_paused(account):
+    return account.get("ok") is False or bool(account_health(account).get("paused"))
+
+
 def health_guard(accounts):
     """Keep an unresolved cluster paused across restarts, even after its time window."""
     incidents = {}
     limited = 0
     counts = {}
+    batch_until = 0
+    now = int(time.time())
     for a in accounts:
         if not a.get("enabled", True):
             continue
@@ -230,11 +237,13 @@ def health_guard(accounts):
             continue
         if kind == "rate_limited" or h.get("rate_limited_at"):
             limited += 1
+            limited_at = h.get("rate_limited_at") or h.get("last_failure") or 0
+            batch_until = max(batch_until, limited_at + 900)
         stamp = h.get("first_failure") or h.get("last_failure")
         if stamp:
             incidents.setdefault(h.get("first_kind", kind), []).append(stamp)
-    if limited:
-        return dict(paused=True, reason="rate_limited", affected=limited, counts=counts)
+    reason = "rate_limited" if limited else None
+    affected = limited
     for kind, times in incidents.items():
         times.sort()
         left = 0
@@ -242,8 +251,11 @@ def health_guard(accounts):
             while stamp - times[left] > 900:
                 left += 1
             if right - left >= 2:
-                return dict(paused=True, reason=kind, affected=len(times), counts=counts)
-    return dict(paused=False, counts=counts)
+                if not limited and stamp + 900 > batch_until:
+                    reason, affected = kind, right - left + 1
+                batch_until = max(batch_until, stamp + 900)
+    return dict(paused=bool(reason), reason=reason, affected=affected, counts=counts,
+                batch_until=batch_until if batch_until > now else 0)
 
 
 class Store:
@@ -593,7 +605,7 @@ class Store:
             excl = set(exclude_ids or [])
             live = [a for a in self.accounts
                     if a.get("enabled", True) and a.get("cookies")
-                    and a.get("ok") is not False and a["id"] not in excl]
+                    and not account_paused(a) and a["id"] not in excl]
             if not live:
                 return None
             if any((a.get("quota_cooldown_until") or 0) <= now for a in live):
@@ -606,7 +618,7 @@ class Store:
             excl = set(exclude_ids or [])
             live = [a for a in self.accounts
                     if a.get("enabled", True) and a.get("cookies")
-                    and a.get("ok") is not False and a["id"] not in excl
+                    and not account_paused(a) and a["id"] not in excl
                     and (a.get("quota_cooldown_until") or 0) <= now]
             if not live:
                 return None
@@ -620,7 +632,7 @@ class Store:
             excl = set(exclude_ids or [])
             return any(
                 a.get("enabled", True) and a.get("cookies")
-                and a.get("ok") is not False
+                and not account_paused(a)
                 and a["id"] not in excl
                 and (a.get("quota_cooldown_until") or 0) <= now
                 and (a.get("video_cooldown_until") or 0) <= now
@@ -881,7 +893,8 @@ class Store:
         exclude_ids: 需要排除的账号 ID 集合（例如正在被其他并发线程占用或本次已尝试失败的账号）。"""
         with _LOCK:
             now = time.time()
-            live = [a for a in self.accounts if a.get("enabled", True) and a.get("cookies")]
+            live = [a for a in self.accounts if a.get("enabled", True) and a.get("cookies")
+                    and not account_paused(a)]
             if not live:
                 return None
             blocked = set(exclude_ids or [])
@@ -934,8 +947,7 @@ class Store:
                                 a["use_count"] = a.get("use_count", 0) + 1
                                 _write(self.cfg.accounts_file, self.accounts)
                             return a
-                healthy = [a for a in live if a.get("ok") is not False]
-                candidates = healthy if healthy else live
+                candidates = live
 
             avoid_p = set(avoid_proxies or ())
             if is_video:
@@ -1040,13 +1052,9 @@ class Store:
             now = int(time.time())
             total = len(self.accounts)
             enabled = sum(1 for a in self.accounts if a.get("enabled", True))
-            bad = sum(1 for a in self.accounts
-                      if a.get("enabled", True) and a.get("ok") is False)
-            # ok 为 None 表示"还没检测过"，不是异常：
-            # 新导入的账号在第一次生成前不会有 ok 标记，算成异常会误导人。
-            # 只有明确 ok=False（会话已失效）才算异常。
-            healthy = sum(1 for a in self.accounts
-                          if a.get("enabled", True) and a.get("ok") is not False)
+            guard = health_guard(self.accounts)
+            bad = sum(1 for a in self.accounts if a.get("enabled", True) and account_paused(a))
+            healthy = guard["counts"].get("healthy", 0)
             expiring = sum(1 for a in self.accounts
                            if a.get("enabled", True)
                            and a.get("expires_at")
@@ -1055,7 +1063,7 @@ class Store:
                           if a.get("enabled", True)
                           and a.get("expires_at") and a["expires_at"] <= now)
             return {"total": total, "enabled": enabled, "disabled": total - enabled,
-                    "health_guard": health_guard(self.accounts),
+                    "health_guard": guard,
                     "healthy": healthy, "error": bad,
                     "expiring": expiring, "expired": expired}
 

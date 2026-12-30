@@ -1,5 +1,6 @@
 """Offline checks for passive late results and verified restart recovery."""
 import copy
+import hashlib
 import sys
 import tempfile
 import unittest
@@ -45,6 +46,109 @@ class LateResultTests(unittest.TestCase):
         with patch('engine.time.time', lambda: clock[0]), patch('engine.time.monotonic', lambda: clock[0]), \
                 patch('engine.time.sleep', sleep):
             return self.engine._generate_attached('sample', 'video', deadline, None, None, set(), window)
+
+    @staticmethod
+    def clip(ms):
+        body = bytes(12) + (1000).to_bytes(4, 'big') + ms.to_bytes(4, 'big')
+        return b'\x00\x00\x00$moov\x00\x00\x00\x1cmvhd' + body
+
+    def replay(self, clips, deadline=300, stop=None, excluded=(), poster=False):
+        self.now = 0
+        def advance(seconds):
+            self.now += seconds
+
+        def attachments():
+            if poster:
+                return [dict(tid='video', videoWrapper=True, src='poster')] if self.now else []
+            return [dict(tid='video', vSrc=src, w=1280, h=720) for src, (at, _, _) in clips.items()
+                    if self.now >= at]
+
+        def native(src, *args):
+            _, ms, mode = clips[src]
+            if mode == 'native':
+                path = self.directory / 'native.mp4'
+                path.write_bytes(self.clip(ms))
+                return str(path)
+            return None
+
+        def buffered(src, **kwargs):
+            _, ms, mode = clips[src]
+            if mode == 'broken':
+                raise OSError()
+            return self.clip(ms), 'video/mp4', 'test.mp4'
+
+        self.engine.attachments.side_effect = attachments
+        self.engine._save_selected_video = Mock(side_effect=native)
+        self.engine.extract_bytes.side_effect = buffered
+        self.engine._download_fallback = Mock(return_value=None)
+        self.engine._close_viewer = Mock()
+        self.engine._open_video_viewer = Mock(side_effect=lambda *a, **kw:
+            dict(src='short' if self.now < 55 else 'full', w=1280, h=720))
+        self.engine.page = Mock()
+        self.engine.page.js.return_value = '{}'
+        hashes = {hashlib.sha256(self.clip(ms)).hexdigest() for ms in excluded}
+        with patch('engine.time.time', lambda: self.now), patch('engine.time.monotonic', lambda: self.now), \
+                patch('engine.time.sleep', advance), patch('tempfile.tempdir', str(self.directory)):
+            result = self.engine._generate_attached('sample', 'video', deadline, None, stop, hashes,
+                                                    requested_seconds=22)
+        self.engine._send.assert_called_once()
+        self.assertEqual(list(self.directory.iterdir()), [Path(result['path'])])
+        receipts = [c for c in self.store.update_task.call_args_list
+                    if c.kwargs['diagnostics']['attempts'][0]['events'].get('receipt') is not None]
+        self.assertEqual(len(receipts), 2)  # receipt then published
+        task = dict(id='task_a', kind='video', status='processing', diagnostics=self.diag.data)
+        self.assertEqual(verified_video(task, self.directory)['filename'], result['filename'])
+        return Path(result['path']).read_bytes()
+
+    def test_short_then_complete(self):
+        data = self.replay({'short': (0.5, 11000, 'native'), 'full': (17, 22000, 'blob')})
+        self.assertEqual(data, self.clip(22000))
+        self.assertLess(self.now, 18)
+        row = self.diag.data['attempts'][0]
+        self.assertEqual([s['seconds'] for s in row['duration_check']['samples']], [11, 22])
+        phases = video_phases(dict(diagnostics=self.diag.data))
+        self.assertGreater(phases['duration_check'], 16)
+        self.assertEqual(phases['save'], 0)
+
+    def test_short_only_respects_explicit_timeout(self):
+        self.assertEqual(self.replay({'short': (0.5, 11000, 'blob')}, deadline=8), self.clip(11000))
+        self.assertEqual(self.now, 8)
+
+    def test_new_candidates_do_not_restart_window(self):
+        data = self.replay({'first': (0.5, 11000, 'blob'), 'better': (52, 19000, 'native'),
+                            'worse': (99, 12000, 'native'), 'late': (124, 22000, 'blob')})
+        self.assertEqual(data, self.clip(19000))
+        self.assertAlmostEqual(self.now, 120.6)
+
+    def test_unreadable_followup_keeps_short(self):
+        data = self.replay({'first': (0.5, 11000, 'native'), 'broken': (3, 0, 'broken')})
+        self.assertEqual(data, self.clip(11000))
+        self.engine._download_fallback.assert_called_once()
+
+    def test_same_poster_updated_source(self):
+        data = self.replay({'short': (0, 11000, 'blob'), 'full': (55, 22000, 'native')}, poster=True)
+        self.assertEqual(data, self.clip(22000))
+        self.assertLessEqual(self.engine._open_video_viewer.call_count, 5)
+        self.assertEqual(self.engine._close_viewer.call_count, self.engine._open_video_viewer.call_count)
+
+    def test_duration_reference_and_tolerance(self):
+        data = self.replay({'short': (0.5, 11000, 'blob'), 'ref': (2, 22000, 'native'),
+                            'match': (4, 21500, 'native')}, excluded=[22000])
+        self.assertEqual(data, self.clip(21500))
+        self.assertLess(self.now, 5)
+
+    def test_matching_first_has_no_extra_wait(self):
+        self.assertEqual(self.replay({'match': (0.5, 22000, 'blob')}), self.clip(22000))
+        self.assertEqual(self.now, 0.6)
+        self.assertNotIn('duration_check', self.diag.data['attempts'][0])
+
+    def test_cancel_while_checking(self):
+        stop = Mock()
+        stop.is_set.side_effect = lambda: self.now > 2
+        with self.assertRaises(MuseGenerationError):
+            self.replay({'short': (0.5, 11000, 'native')}, stop=stop)
+        self.assertEqual(list(self.directory.iterdir()), [])
+        self.assertNotIn('receipt', self.diag.data['attempts'][0])
 
     def test_claim_before_attachment(self):
         result = self.generate(120, ready_at=65, deadline=90, reply='{"cnt":1,"txt":"视频已生成，等待附件加载。"}')
@@ -118,9 +222,7 @@ class LateResultTests(unittest.TestCase):
 
     def test_duration_and_cache_invalidation(self):
         path = self.directory / 'clip.mp4'
-        def clip(ms):
-            body = bytes(12) + (1000).to_bytes(4, 'big') + ms.to_bytes(4, 'big')
-            return b'\x00\x00\x00$moov\x00\x00\x00\x1cmvhd' + body
+        clip = self.clip
         task = dict(kind='video', status='completed', result={'filename':path.name},
                     api_prompt='全新文生视频创作：生成一个视频（时长严格为 24 秒）：场景')
         path.write_bytes(clip(20040))

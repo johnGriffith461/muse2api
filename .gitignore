@@ -30,6 +30,8 @@ wheels/
 *.pem
 
 # Runtime & User Data
+/.tmp/
+/.tmp_dns_payload.py
 .muse2api-key-*
 data/accounts.json
 data/tasks.json

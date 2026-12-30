@@ -139,11 +139,6 @@ function shotActions(task,media){
   const select = version && !task.selected_take ? '<button class="mini ghost" data-select-take>选用此版</button>' : '';
   return select+'<button class="mini ghost" data-retake>'+(version?'再拍一版':'补拍')+'</button>';
 }
-function durationWarning(task){
-  const q = task.quality;
-  if (!q || !['short','long'].includes(q.status)) return '';
-  return '片长偏差 · 要求 '+q.requested_seconds+' 秒，实测 '+q.actual_seconds+' 秒';
-}
 function taskRow(task){
   const status = _normTaskStatus(task.status);
   const m = mediaByName.get(fileOf(task));
@@ -158,12 +153,14 @@ function taskRow(task){
   const watch = watches.get(task.kind);
   const lost = running && watch?.id === task.id && watch.failures;
   const checking = running && task.diagnostics?.attempts?.some(a=>a.events?.checking && !a.end);
+  const review = running && task.diagnostics?.attempts?.find(a=>a.duration_check && !a.end && !a.events?.duration_selected)?.duration_check;
   let label = labels[status] || '状态未知';
   if (lost) label = '查询暂时中断';
+  else if (review) label = '已收到 '+Number(review.best_seconds)+' 秒，正在等待 '+Number(review.requested_seconds)+' 秒完整版';
   else if (checking) label = '正在核对原任务成片';
   else if (videoResultUncertain(task)) label = '未取回成片 · 结果待核实';
   const tone = status === 'failed' ? 'bad' : running || warning ? 'warn' : 'ok';
-  if (warning) label = '已出片 · 片长需核对';
+  if (warning) label = task.quality.status==='short'?'片长不足 · 请核对原片':'已出片 · 片长需核对';
   const result = matchStatus(task,'succeeded') && mediaError ? mediaError : m ? fileActions(m) : isMissing(task) ? '文件缺失' : '';
   return `<article class="task-row" data-id="${esc(task.id)}">
     ${m ? previewImage(m) : ''}<div class="task-info"><strong class="clamp" data-no-i18n>${esc(task.prompt || '无提示词')}</strong>
@@ -194,7 +191,7 @@ function diagnosticPanel(task){
   const data = task.diagnostics;
   const failed = _normTaskStatus(task.status)==='failed';
   if (task.kind!=='video' || (!data && !failed)) return '';
-  const labels = {video_card:'发现视频卡片',progress_note:'收到生成进度提示',completion_claim:'上游报告已生成',stalled:'连续 180 秒未见新进展',progress_resumed:'进度提示已更新',viewer:'打开视频预览',native_file:'浏览器直存完成',buffered_file:'附件读取完成',native_fallback:'切换到兼容读取',receipt:'完成校验并记录回执',published:'文件可用',awaiting_file:'上游回复已生成，继续等待视频附件',retry_read:'重新读取原任务附件',checking:'进入附加等待，仅核对原任务成片',channel_busy:'上游回复通道繁忙',reported_retry:'上游称已重试，受理情况未知',waiting:'开始等待附件',activity:'观察到处理活动',reply:'检测到新回复',candidate:'发现候选附件',read_failed:'附件读取失败',reference:'排除重复的参考素材',download:'尝试下载文件',success:'成功取回',busy:'上游反馈繁忙',no_result:'等待超时，未检测到新成片',retrieval:'发现附件，取回失败',delivery:'未确认送达',timeout:'处理超时',quota:'上游反馈额度耗尽',queue:'排队超时',cancelled:'已取消',deadline:'生成时限已到',limit:'已达到尝试次数上限',short:'剩余时间不足',rejected:'请求被拒绝',unavailable:'无法开始下一次尝试',other:'其他异常'};
+  const labels = {duration_check:'片长不足，等待原任务更新',duration_selected:'已选定原片',video_card:'发现视频卡片',progress_note:'收到生成进度提示',completion_claim:'上游报告已生成',stalled:'连续 180 秒未见新进展',progress_resumed:'进度提示已更新',viewer:'打开视频预览',native_file:'浏览器直存完成',buffered_file:'附件读取完成',native_fallback:'切换到兼容读取',receipt:'完成校验并记录回执',published:'文件可用',awaiting_file:'上游回复已生成，继续等待视频附件',retry_read:'重新读取原任务附件',checking:'进入附加等待，仅核对原任务成片',channel_busy:'上游回复通道繁忙',reported_retry:'上游称已重试，受理情况未知',waiting:'开始等待附件',activity:'观察到处理活动',reply:'检测到新回复',candidate:'发现候选附件',read_failed:'附件读取失败',reference:'排除重复的参考素材',download:'尝试下载文件',success:'成功取回',busy:'上游反馈繁忙',no_result:'等待超时，未检测到新成片',retrieval:'发现附件，取回失败',delivery:'未确认送达',timeout:'处理超时',quota:'上游反馈额度耗尽',queue:'排队超时',cancelled:'已取消',deadline:'生成时限已到',limit:'已达到尝试次数上限',short:'剩余时间不足',rejected:'请求被拒绝',unavailable:'无法开始下一次尝试',other:'其他异常'};
   const outcome = task.recovered ? '<p>已按任务回执核对文件并恢复成片。</p>' :
     videoResultUncertain(task) ? '<p>服务未取回成片，上游最终结果未知。请先查看媒体库，再决定是否重新生成。</p>' : '';
   const legacy = value=>{
@@ -224,10 +221,13 @@ function diagnosticPanel(task){
     span('等待首次回复',e.waiting,e.reply);
     span('回复至发现附件',e.reply,e.video_card || e.viewer || e.candidate);
     span('预览至可取回',e.video_card || e.viewer,e.candidate);
-    span('读取并保存',e.candidate,e.published);
-    span('取回至结束',e.candidate,item.end);
+    span('等待并核对片长',e.duration_check,e.duration_selected);
+    span('读取并保存',e.duration_selected || e.candidate,e.published);
+    span('取回至结束',e.duration_selected || e.candidate,item.end);
+    const samples = item.duration_check?.samples?.map(s=>s.seconds==null?'未知':Number(s.seconds)+' 秒');
+    if (samples?.length) stages.push('候选片长 '+samples.join(' → '));
     if (Number.isFinite(item.browser_read)) stages.push('浏览器读取 '+secondsText(item.browser_read));
-    span('校验与保存',e.native_file || e.buffered_file,e.published);
+    if (!e.duration_check) span('校验与保存',e.native_file || e.buffered_file,e.published);
     const result = item.result ? labels[item.result] : data.finished?'结束状态未知':'处理中';
     const marks = Object.entries(item.events).map(([key,ts])=>`<li>${esc(labels[key])}<time>${fmtTime(ts).slice(11)}</time></li>`).join('');
     return `<p><b>${lane(item.lane)}第 ${Number(item.number)} 次 · ${esc(result)}</b></p>
@@ -244,7 +244,7 @@ function diagnosticPanel(task){
 function timingBreakdown(task){
   if (task.kind!=='video') return '';
   const events = task.diagnostics?.attempts?.find(a=>a.events?.published)?.events;
-  const ready = events?.candidate;
+  const ready = events?.duration_selected || events?.candidate;
   const saved = events?.published;
   const elapsed = task.elapsed;
   const transfer = saved-ready;
