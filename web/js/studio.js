@@ -45,10 +45,17 @@ function startStudio(){
     }
     const target = location.hash.slice(1) || readStudio('page');
     const stats = loadMetrics();
+    stats.then(()=>{
+      if (cleanupCutoff() && library?.storage?.cutoff!==cleanupCutoff()) loadTasks();
+    });
     if (['calls','usage','storage'].includes(target) || new URLSearchParams(location.search).has('tab')) stats.then(restorePage);
     else restorePage();
     loadTasks();
-    setInterval(()=>{ if (!document.hidden) loadMetrics(); },60000);
+    setInterval(async ()=>{
+      if (document.hidden) return;
+      await loadMetrics();
+      if (activePage()==='media' && library?.storage?.cutoff!==cleanupCutoff()) loadTasks();
+    },60000);
   });
 }
 function loadProblem(e){
@@ -77,7 +84,7 @@ function fileOf(task){
 }
 function isMissing(task){
   const name = fileOf(task);
-  return mediaReady && !!name && matchStatus(task,'succeeded') && !mediaByName.has(name);
+  return mediaReady && matchStatus(task,'succeeded') && !mediaByName.has(name);
 }
 function params(task){
   const saved = readStudio('params.'+task.id);
@@ -117,6 +124,26 @@ function previewImage(m){
   const src = m.kind === 'video' ? m.thumbnail_url : m.url;
   return `<button class="cover" data-preview="${esc(m.name)}" aria-label="预览">${src ? `<img src="${esc(src)}" loading="lazy" alt="" onerror="this.hidden=true">` : ''}${m.kind === 'video' ? '<span>▶</span>' : ''}</button>`;
 }
+function remainingLabel(task, duration){
+  if (task.kind!=='video' || _normTaskStatus(task.status)!=='processing' || !task.started_at || !validDuration(duration)) return '';
+  const estimate = library?.estimates?.[duration<=12 ? 12 : duration<=20 ? 20 : 30];
+  if (!estimate) return ' · 同类样本不足';
+  const left = Math.ceil(estimate.seconds - Math.max(0,Date.now()/1000-task.started_at));
+  if (left<=0) return ' · 已超过同类任务的中位耗时';
+  const minutes = Math.floor(left/60);
+  return ' · 预计还需 '+(minutes?minutes+' 分 ':'')+(left%60)+' 秒（参考 '+estimate.count+' 条）';
+}
+function shotActions(task,media){
+  if (!task.batch || !task.shot || matchStatus(task,'active')) return '';
+  const version = media && matchStatus(task,'succeeded');
+  const select = version && !task.selected_take ? '<button class="mini ghost" data-select-take>选用此版</button>' : '';
+  return select+'<button class="mini ghost" data-retake>'+(version?'再拍一版':'补拍')+'</button>';
+}
+function durationWarning(task){
+  const q = task.quality;
+  if (!q || !['short','long'].includes(q.status)) return '';
+  return '片长偏差 · 要求 '+q.requested_seconds+' 秒，实测 '+q.actual_seconds+' 秒';
+}
 function taskRow(task){
   const status = _normTaskStatus(task.status);
   const m = mediaByName.get(fileOf(task));
@@ -124,7 +151,9 @@ function taskRow(task){
   const running = matchStatus(task,'active');
   const elapsed = running && task.created_at ? Math.max(0,Date.now()/1000-task.created_at) : task.total_elapsed;
   const {size,duration,automatic} = params(task);
-  const meta = [task.kind === 'video'?'视频':'图片',automatic?'未指定画幅':size,duration && duration+' 秒',fmtTime(task.created_at)].filter(Boolean);
+  const meta = [task.batch && task.batch+' · 镜头 '+task.shot+' · 第 '+(task.take||1)+' 版',task.batch && task.export_take && m && (task.selected_take?'已选用':'默认导出'),task.kind === 'video'?'视频':'图片',automatic?'未指定画幅':size,duration && duration+' 秒',fmtTime(task.created_at)].filter(Boolean);
+  const warning = durationWarning(task);
+  if (warning) meta.push(warning);
   const slow = running && elapsed>180 ? ' · 耗时较长' : '';
   const watch = watches.get(task.kind);
   const lost = running && watch?.id === task.id && watch.failures;
@@ -133,13 +162,14 @@ function taskRow(task){
   if (lost) label = '查询暂时中断';
   else if (checking) label = '正在核对原任务成片';
   else if (videoResultUncertain(task)) label = '未取回成片 · 结果待核实';
-  const tone = status === 'failed' ? 'bad' : running ? 'warn' : 'ok';
-  const result = matchStatus(task,'succeeded') && mediaError ? mediaError : m ? fileActions(m) : isMissing(task) ? '文件已清理' : '';
+  const tone = status === 'failed' ? 'bad' : running || warning ? 'warn' : 'ok';
+  if (warning) label = '已出片 · 片长需核对';
+  const result = matchStatus(task,'succeeded') && mediaError ? mediaError : m ? fileActions(m) : isMissing(task) ? '文件缺失' : '';
   return `<article class="task-row" data-id="${esc(task.id)}">
     ${m ? previewImage(m) : ''}<div class="task-info"><strong class="clamp" data-no-i18n>${esc(task.prompt || '无提示词')}</strong>
     <div class="subtle">${esc(meta.join(' · '))}</div>
-    <span class="badge ${tone}">${label}</span> ${secondsText(elapsed)}${slow}</div>
-    <div class="actions">${result}${running?'<button class="mini" data-resume>继续查看</button>':''}
+    <span class="badge ${tone}">${label}</span> ${secondsText(elapsed)}${slow}${remainingLabel(task,duration)}</div>
+    <div class="actions">${result}${shotActions(task,m)}${running?'<button class="mini" data-resume>继续查看</button>':''}
     <button class="ghost mini" data-detail>详情</button><button class="ghost mini" data-reuse>带回创作</button></div></article>`;
 }
 function findTask(id){return allTasks.find(t=>t.id===id) || [...watches.values()].find(w=>w.id===id)?.task;}
@@ -164,7 +194,7 @@ function diagnosticPanel(task){
   const data = task.diagnostics;
   const failed = _normTaskStatus(task.status)==='failed';
   if (task.kind!=='video' || (!data && !failed)) return '';
-  const labels = {viewer:'打开视频预览',native_file:'浏览器直存完成',buffered_file:'附件读取完成',native_fallback:'切换到兼容读取',receipt:'完成校验并记录回执',published:'文件可用',awaiting_file:'上游回复已生成，继续等待视频附件',retry_read:'重新读取原任务附件',checking:'进入附加等待，仅核对原任务成片',channel_busy:'上游回复通道繁忙',reported_retry:'上游称已重试，受理情况未知',waiting:'开始等待附件',activity:'观察到处理活动',reply:'检测到新回复',candidate:'发现候选附件',read_failed:'附件读取失败',reference:'排除重复的参考素材',download:'尝试下载文件',success:'成功取回',busy:'上游反馈繁忙',no_result:'等待超时，未检测到新成片',retrieval:'发现附件，取回失败',delivery:'未确认送达',timeout:'处理超时',quota:'上游反馈额度耗尽',queue:'排队超时',cancelled:'已取消',deadline:'生成时限已到',limit:'已达到尝试次数上限',short:'剩余时间不足',rejected:'请求被拒绝',unavailable:'无法开始下一次尝试',other:'其他异常'};
+  const labels = {video_card:'发现视频卡片',progress_note:'收到生成进度提示',completion_claim:'上游报告已生成',stalled:'连续 180 秒未见新进展',progress_resumed:'进度提示已更新',viewer:'打开视频预览',native_file:'浏览器直存完成',buffered_file:'附件读取完成',native_fallback:'切换到兼容读取',receipt:'完成校验并记录回执',published:'文件可用',awaiting_file:'上游回复已生成，继续等待视频附件',retry_read:'重新读取原任务附件',checking:'进入附加等待，仅核对原任务成片',channel_busy:'上游回复通道繁忙',reported_retry:'上游称已重试，受理情况未知',waiting:'开始等待附件',activity:'观察到处理活动',reply:'检测到新回复',candidate:'发现候选附件',read_failed:'附件读取失败',reference:'排除重复的参考素材',download:'尝试下载文件',success:'成功取回',busy:'上游反馈繁忙',no_result:'等待超时，未检测到新成片',retrieval:'发现附件，取回失败',delivery:'未确认送达',timeout:'处理超时',quota:'上游反馈额度耗尽',queue:'排队超时',cancelled:'已取消',deadline:'生成时限已到',limit:'已达到尝试次数上限',short:'剩余时间不足',rejected:'请求被拒绝',unavailable:'无法开始下一次尝试',other:'其他异常'};
   const outcome = task.recovered ? '<p>已按任务回执核对文件并恢复成片。</p>' :
     videoResultUncertain(task) ? '<p>服务未取回成片，上游最终结果未知。请先查看媒体库，再决定是否重新生成。</p>' : '';
   const legacy = value=>{
@@ -190,8 +220,11 @@ function diagnosticPanel(task){
     function span(label,from,to){
       if (Number.isFinite(from) && Number.isFinite(to) && to>=from) stages.push(label+' '+secondsText(to-from));
     }
-    span('等候附件',e.waiting,e.viewer || e.candidate);
-    span('加载附件',e.viewer,e.candidate);
+    span('提交准备',item.start,e.waiting);
+    span('等待首次回复',e.waiting,e.reply);
+    span('回复至发现附件',e.reply,e.video_card || e.viewer || e.candidate);
+    span('预览至可取回',e.video_card || e.viewer,e.candidate);
+    span('读取并保存',e.candidate,e.published);
     span('取回至结束',e.candidate,item.end);
     if (Number.isFinite(item.browser_read)) stages.push('浏览器读取 '+secondsText(item.browser_read));
     span('校验与保存',e.native_file || e.buffered_file,e.published);
@@ -208,6 +241,24 @@ function diagnosticPanel(task){
   return `<section class="diagnosis"><b>生成诊断 · 基础时限 ${secondsText(data.budget)}</b>${outcome}${rows}${stops}
     ${delayed?'<p>上游曾回复正在重试。请先核对原任务结果，避免重复生成。</p>':''}</section>`;
 }
+function timingBreakdown(task){
+  if (task.kind!=='video') return '';
+  const events = task.diagnostics?.attempts?.find(a=>a.events?.published)?.events;
+  const ready = events?.candidate;
+  const saved = events?.published;
+  const elapsed = task.elapsed;
+  const transfer = saved-ready;
+  const measured = Number.isFinite(transfer) && transfer>=0 && transfer<=elapsed;
+  const stages = [['排队',task.queue_elapsed]];
+  if (measured) stages.push(['处理与等待成片',Math.max(0,elapsed-transfer)],['取回与保存',transfer]);
+  else stages.push(['处理合计',elapsed]);
+  const total = stages.reduce((sum,[,seconds])=>sum+(Number.isFinite(seconds)?seconds:0),0);
+  if (!total) return '';
+  return `<section class="stage-time"><b>耗时分解</b>${stages.map(([label,seconds])=>
+    `<div><span>${label}</span><progress value="${Number(seconds)||0}" max="${total}"></progress>
+    <span>${secondsText(seconds)}</span></div>`).join('')}
+    ${measured?'':'<small>缺少附件起止时间，取回耗时计入处理合计。</small>'}</section>`;
+}
 function taskDetails(task){
   const view = {id:task.id,kind:task.kind,status:task.status,prompt:task.prompt,...params(task),created_at:task.created_at,
     queue_elapsed:task.queue_elapsed,elapsed:task.elapsed,total_elapsed:task.total_elapsed,filename:fileOf(task),progress:task.progress};
@@ -218,17 +269,27 @@ function taskDetails(task){
     <p>画幅 ${esc(view.automatic ? '未指定' : view.size || '未知')} ${task.kind==='video'?` · 生成时长 ${secondsText(view.duration)}</p><p id="videoDimensions">成片 ${secondsText(actual)}`:''}</p>
     <p>排队 ${secondsText(task.queue_elapsed)} · 处理 ${secondsText(task.elapsed)} · 总耗时 ${secondsText(task.total_elapsed)}</p>
     ${task.progress===40?'<p>40% · 已检测到新回复，渲染进度未知</p>':''}
+    ${durationWarning(task)?`<p class="problem">${esc(durationWarning(task))}</p>`:''}
+    ${timingBreakdown(task)}
     ${taskTimeline(task)}
     ${diagnosticPanel(task)}
     ${_normTaskStatus(task.status)==='failed' && (task.kind!=='video' || task.diagnostics || !task.last_error)?`<p class="problem">${task.kind==='video'?'任务摘要':'错误详情'} · ${esc(error.split('本次未生成媒体:')[0] || '暂无错误详情')}</p>`:''}
     <details><summary>任务 JSON（业务字段）</summary><pre data-no-i18n>${esc(JSON.stringify(view,null,2))}</pre></details>
-    <div class="actions"><button data-reuse>带回创作</button><button class="ghost" data-recheck>重新查询状态</button><button class="danger" data-remove>删除记录</button></div></div>`;
+    <div class="actions"><button data-reuse>带回创作</button>${task.archived?'<span>媒体信息 · 任务记录已清除</span>':'<button class="ghost" data-recheck>重新查询状态</button>'}${task.archived || matchStatus(task,'active')?'':'<button class="danger" data-remove>删除记录</button>'}</div></div>`;
   $('taskDialog').showModal();
   if (task.kind==='video') showVideoMetadata(mediaByName.get(view.filename));
 }
 document.addEventListener('click',e=>{
   const target = e.target.closest('button');
   if (!target) return;
+  if (target.hasAttribute('data-new-batch')){
+    goTab('video');
+    $('vidBatch').focus();
+    return;
+  }
+  if (target.hasAttribute('data-batch')) return openBatch(target.dataset.batch);
+  if (target.dataset.board) return turnBoard(Number(target.dataset.board));
+  if (target.dataset.compare) return openComparison(Number(target.dataset.compare));
   if (target.dataset.preview) return openMediaPreview(target.dataset.preview);
   if (target.dataset.copyUrl) return copyText(new URL(target.dataset.copyUrl,location.origin).href);
   const id = target.closest('[data-id]')?.dataset.id;
@@ -253,6 +314,23 @@ document.addEventListener('click',e=>{
     if (watches.get(task.kind)?.id === id){goTab(task.kind); checkCreation(task.kind);}
     else {showTasks('',id); loadTasks();}
   }
+  if (target.hasAttribute('data-select-take')) return selectTake(task,target);
+  if (task.kind==='video' && (target.hasAttribute('data-retake') || target.hasAttribute('data-reuse')) && shotPlan){
+    goTab('video');
+    $('shotImport').open = true;
+    return toast('请先完成或取消分镜预览','warn');
+  }
+  if (target.hasAttribute('data-retake')){
+    if ((task.has_reference || task.api_prompt?.startsWith('基于我本次上传的')) && !confirm('原镜头含参考素材。控制台补拍仅使用文字，继续打开草稿吗？')) return;
+    if (videoResultUncertain(task) && !confirm('原镜头结果待核实，请先查看媒体库。继续打开补拍草稿吗？')) return;
+    if (draft('video').prompt && draft('video').prompt!==task.prompt && !confirm('用原镜头替换当前视频草稿？')) return;
+    goTab('video');
+    const data = params(task);
+    fillDraft('video',{...data,prompt:task.prompt,batch:task.batch,shot:task.shot,retake_of:task.id});
+    if (!data.duration || !data.size) toast('部分原参数未知，请核对画幅和时长','warn');
+    $('vidPrompt').focus();
+    return;
+  }
   if (target.hasAttribute('data-reuse')){
     const kind = task.kind;
     const current = draft(kind);
@@ -265,6 +343,16 @@ document.addEventListener('click',e=>{
     $(creators[kind]+'Prompt').focus();
   }
 });
+async function selectTake(task,button){
+  button.disabled = true;
+  try {
+    await api('/admin/tasks/'+encodeURIComponent(task.id)+'/select-take',{method:'POST'});
+    await loadTasks();
+    toast('镜头 '+task.shot+' 将导出第 '+(task.take||1)+' 版','ok');
+    return true;
+  } catch(e){toast('选用失败 · '+safeError(e.message),'bad');}
+  finally {button.disabled=false;}
+}
 function showTasks(status='',query=''){
   resetTaskFilters();
   $('taskStatusFilter').value = status;
@@ -321,22 +409,43 @@ function renderStudio(){
     row?.querySelectorAll('a,button,input')[index]?.focus({preventScroll:true});
   }
 }
+let boardPending = false;
+let nextBoardRefresh = 0;
+async function refreshBoard(){
+  if (boardPending || Date.now() < nextBoardRefresh || !navButton('video-latency')) return;
+  boardPending = true;
+  try {
+    const response = await fetch(boardPath+'/summary.json',{cache:'no-store',signal:AbortSignal.timeout(12000)});
+    if (!response.ok) return;
+    const board = await response.json();
+    if (Array.isArray(board?.rows)){
+      latency = new Map(board.rows.map(row=>[row.id,row]));
+      if (library && activePage()==='home') renderHome();
+    }
+  } catch {
+    // The task list remains usable with the last available timing snapshot.
+  } finally {
+    nextBoardRefresh = Date.now()+15000;
+    boardPending = false;
+  }
+}
 async function loadTasks(){
+  refreshBoard();
   libraryRequest?.abort();
   const controller = new AbortController();
   libraryRequest = controller;
   const requestedIds = [...watches.values(),...backgroundTasks.values()].map(w=>w.id).slice(0,32);
   const query = new URLSearchParams({page:taskPage,limit:taskPageSize,asc:taskSortDesc?'0':'1',
+    bp:boardPage,
+    cleanupBefore:cleanupCutoff(),expiring:$('expireOnly')?.checked?'1':'0',
+    batch:$('taskBatch').value,unlinked:$('unlinkedOnly').checked?'1':'0',
     q:$('taskSearch').value,status:$('taskStatusFilter').value,kind:$('taskKindFilter').value,
     start:$('taskDateFrom').value,end:$('taskDateTo').value,mp:_mediaPage,ml:_mediaPageSize,
     search:$('mediaSearch').value,date:$('mediaDay').value,type:_mediaKind,
     favorite:$('favoritesOnly').checked?'1':'0',watch:requestedIds.join(',')});
   const timer = setTimeout(()=>controller.abort(),16000);
   const options = {signal:controller.signal,cache:'no-store'};
-  const [snapshot,board] = await Promise.allSettled([
-    api('/admin/library?'+query,options),
-    navButton('video-latency') ? fetch(boardPath+'/summary.json',options).then(r=>r.json()) : null
-  ]);
+  const snapshot = await api('/admin/library?'+query,options).then(value=>({value}),reason=>({reason}));
   clearTimeout(timer);
   if (libraryRequest !== controller) return;
   libraryRequest = null;
@@ -359,7 +468,6 @@ async function loadTasks(){
   _mediaPage = library.mediaPage.page;
   allTasks = library.tasks;
   mediaByName = new Map(library.media.map(m=>[m.name,m]));
-  if (board.value?.rows) latency = new Map(board.value.rows.map(r=>[r.id,r]));
   for (const [id,state] of backgroundTasks){
     if (!requestedIds.includes(id)) continue;
     const record = allTasks.find(t=>t.id===id);

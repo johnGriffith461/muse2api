@@ -108,6 +108,23 @@ with tempfile.TemporaryDirectory(prefix='muse-send-test-', dir=Path.home()) as h
             assert engine._click_send() == expected
             assert page.js('window.wrongClicks===0 && window.accepted.length===0')
         print('PASS: missing, disabled and aria-disabled send controls never fall back to an outside button')
+        fixture()
+        page.js("""document.body.insertAdjacentHTML('afterbegin','<textarea hidden></textarea>')""")
+        assert engine._send("visible only") == "clicked"
+        assert page.js("document.querySelector('#composer textarea').value") == "visible only"
+        page.js("""document.body.innerHTML =
+            '<div data-testid="hatch-chat-attachment-presentation-video"><video preload="none" src="blob:ready"></video></div>' +
+            '<div data-testid="hatch-chat-attachment-presentation-video"><div data-hatch-video-wrapper><video></video><img src="data:,poster"></div></div>'""")
+        assert engine.attachments()[-1]["src"] == "data:,poster"
+        assert engine._wait_attachment("", 3, "video")["vSrc"] == "blob:ready"
+        page.js("""document.body.innerHTML =
+            '<div role="dialog" hidden><video src="blob:hidden"></video></div>' +
+            '<div data-hatch-media-lightbox><video src="blob:fresh"></video></div>';
+            document.querySelectorAll("video").forEach(v=>Object.defineProperties(v,{
+                videoWidth:{value:1280},videoHeight:{value:720},duration:{value:6}}))""")
+        assert json.loads(page.js(engine._VIEWER_VIDEO_JS % '[]'))['src'] == 'blob:fresh'
+        assert json.loads(page.js(engine._VIEWER_VIDEO_JS % '["blob:fresh"]')) is None
+        print("PASS: visible editor, ready video ahead of poster, hidden and stale viewers")
         # A file preview must not shadow the new video placeholder. Exercise the actual DOM query.
         page.js("""document.body.innerHTML =
             '<div class="hatch-agent-bubble-bg hatch-chat-groupable-bubble">正在生成视频</div>' +

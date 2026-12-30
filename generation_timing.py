@@ -10,6 +10,9 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+import math
+import mmap
+from functools import lru_cache
 from pydantic import BaseModel, ConfigDict, Field
 
 class QueueSettings(BaseModel):
@@ -137,7 +140,7 @@ class TaskDiagnostics:
                     row['receipt'] = dict(task_id=self.task_id, filename=name, size=size, sha256=digest)
                 elif stage == 'checking':
                     row['extra_seconds'] = value
-                    row['events'][stage] = now
+                    row['events'].setdefault(stage, now)
                 elif stage in ('success', 'failure'):
                     row.update(end=now, elapsed=round(time.monotonic()-start, 1), result=value or stage)
                     del self.active[lane]
@@ -190,3 +193,69 @@ def verified_video(task, directory):
     except OSError:
         return None
     return dict(filename=name, size=size, kind='video')
+
+
+@lru_cache(maxsize=512)
+def _measured_duration(path, size, modified_ns):
+    # Reuse the media parser. File identity invalidates the cache after a replacement.
+    from engine import _mp4_duration, _webm_duration
+    try:
+        with path.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            seconds = _webm_duration(data) if path.suffix.lower() == '.webm' else _mp4_duration(data)
+        if seconds and math.isfinite(seconds) and seconds > 0:
+            return round(seconds, 3)
+    except (OSError, ValueError, OverflowError, IndexError):
+        return None
+    return None
+
+
+def video_quality(task, directory):
+    """Inspect the file without changing generation status or triggering another job."""
+    import media_library
+    if task.get('kind') != 'video' or media_library.status_of(task) != 'succeeded':
+        return None
+    requested = task.get('duration')
+    if not requested:
+        template = task.get('api_prompt') or ''
+        if template.startswith(('全新文生视频创作', '基于我本次上传的')):
+            match = re.search(r'时长严格为 (\d+) 秒）：', template[:1200])
+            if match:
+                requested = int(match[1])
+    name = media_library.filename(task)
+    path = Path(directory) / name
+    actual = None
+    try:
+        if name and path.suffix.lower() in ('.mp4', '.mov', '.webm') and not path.is_symlink() and path.is_file():
+            info = path.stat()
+            actual = _measured_duration(path, info.st_size, info.st_mtime_ns)
+    except OSError:
+        pass
+    quality = dict(requested_seconds=requested, actual_seconds=actual, status='unknown')
+    if actual and isinstance(requested, (float, int)) and requested > 0:
+        difference = round(actual - requested, 3)
+        quality.update(difference_seconds=difference, status='match')
+        if abs(difference) > 0.5:
+            quality['status'] = 'short' if difference < 0 else 'long'
+    return quality
+
+
+def video_phases(task):
+    """Report observed events only. A reply does not prove that rendering started."""
+    rows = (task.get('diagnostics') or {}).get('attempts', [])
+    if not rows:
+        return None
+    row = next((item for item in rows if item.get('result') == 'success'), rows[-1])
+    marks = row.get('events') or {}
+    card = marks.get('video_card') or marks.get('viewer')
+    candidate = marks.get('candidate')
+    phases = {}
+    for key, start, end in (
+        ('prepare', row.get('start'), marks.get('waiting')),
+        ('first_reply', marks.get('waiting'), marks.get('reply')),
+        ('await_media', marks.get('reply'), card or candidate),
+        ('preview_to_source', card, candidate),
+        ('save', candidate, marks.get('published')),
+    ):
+        if start and end and end >= start:
+            phases[key] = round(end-start, 3)
+    return phases

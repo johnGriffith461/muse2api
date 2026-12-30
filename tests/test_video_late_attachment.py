@@ -41,6 +41,7 @@ def load_waiter(path):
              "log": SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None,
                                     debug=lambda *a, **k: None)}
     exec(compile(ast.fix_missing_locations(module), str(path), "exec"), scope)
+    scope["MuseSubmissionUnknown"] = type("MuseSubmissionUnknown", (scope["MuseGenerationError"],), {})
     return scope
 
 
@@ -73,7 +74,7 @@ def scenario(source, text, ready_at=25, timeout=90, later_text=None, stop_until=
     # 2026-12-13 起聊天里视频只画封面：查看器给出真源才算命中；助手只回文字并给出
     # 通道选项时由 _click_builtin_option 兜底（这里用桩记录调用次数）。
     option_calls = []
-    waiter._open_video_viewer = lambda poster: viewer
+    waiter._open_video_viewer = lambda poster, **kwargs: viewer
     def click_option():
         option_calls.append(clock.now)
         return option_click
@@ -185,6 +186,15 @@ def main():
         assert v["outcome"] == outcome and 15 <= v["elapsed"] < 30, (text, v)
         if outcome == "MuseQuotaExhaustedError":
             assert "周额度" in v["error"], v
+    failure = "视频生成服务繁忙，本次没有生成视频，请稍后再试。"
+    stopped = scenario(source, failure, ready_at=None, timeout=600, stop_until=320)
+    assert stopped["outcome"] == "MuseServiceBusyError" and 12 <= stopped["elapsed"] < 15, stopped
+    for text in ("视频生成服务繁忙，正在重试。", failure+"正在重新生成视频。"):
+        assert scenario(source, text, ready_at=40, stop_until=60)["outcome"] == "video"
+    assert scenario(source, failure, ready_at=30, stop_until=60, card=placeholder)["outcome"] == "video"
+    assert scenario(source, failure, ready_at=30, stop_until=60,
+                    later_text=(8, "正在生成视频"))["outcome"] == "video"
+    print("PASS: stable terminal failure, temporary busy, placeholder and late delivery")
     print("PASS: progress, 450s delivery, placeholder, document, weekly limit and later errors")
     result = cases(source)
     for name, item in result.items():
@@ -200,8 +210,7 @@ def main():
         elif name == "cover_viewer_resolved":
             assert item["outcome"] == "video" and item["vSrc"] == "blob:viewer", (name, item)
         elif name == "builtin_option_clicked":
-            # 桩里助手永远不回应，所以会点到上限 3 次；真实页面点一次助手就会接着生成
-            assert item["option_calls"] == 3, (name, item)
+            assert item["option_calls"] == 1 and item["outcome"] == "timeout", (name, item)
         elif name == "builtin_option_absent":
             # 没有可点的选项时只做有限次探测（每 3 秒一次），不能每轮都查
             assert 1 <= item["option_calls"] <= 4, (name, item)

@@ -18,7 +18,9 @@ tree = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
 route_fn = next(n for n in tree.body
                 if isinstance(n, ast.FunctionDef) and n.name == "get_video_content")
 route_fn.decorator_list = []
-module = ast.Module(body=[route_fn], type_ignores=[])
+checked_task = next(n for n in tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "_checked_video_task")
+module = ast.Module(body=[checked_task, route_fn], type_ignores=[])
 ast.fix_missing_locations(module)
 
 PAYLOAD = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 4096
@@ -58,7 +60,7 @@ with tempfile.TemporaryDirectory() as media:
     namespace = {
         "store": Store(), "CFG": CFG, "os": os,
         "Depends": Depends, "HTTPException": HTTPException, "FileResponse": FileResponse,
-        "auth": lambda: True,
+        "auth": lambda: True, "_recover_video": lambda task: None,
     }
     exec(compile(module, "app.py:get_video_content", "exec"), namespace)
     handler = namespace["get_video_content"]

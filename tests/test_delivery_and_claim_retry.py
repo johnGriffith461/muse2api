@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as home:
     assert not claim("这次没能生成成品：视频生成工具的安全检查拦截了编辑。")
     print("PASS: completion claims separated cleanly from in-progress and refusal bubbles")
 
-    # 2. Verify Still sending raises MuseDeliveryError in _wait_attachment
+    # 2. An uncertain send must not be retried.
     class FakeClock:
         def __init__(self):
             self.now = 0.0
@@ -61,11 +61,11 @@ with tempfile.TemporaryDirectory() as home:
     with patch.object(sys.modules["engine"], "time", clock):
         try:
             eng._wait_attachment("", 120, "video")
-            raise AssertionError("expected MuseDeliveryError")
-        except app.MuseDeliveryError as exc:
+            raise AssertionError("expected MuseSubmissionUnknown")
+        except app.MuseSubmissionUnknown as exc:
             assert "Still sending" in str(exc)
             assert 30.0 <= clock.now < 35.0, clock.now
-    print("PASS: Still sending raises MuseDeliveryError after 30s")
+    print("PASS: Still sending stops automated retries after 30s")
 
     # 3. Verify proxy-avoidance on retries & extra retry for MuseDeliveryError
     a1 = app.store.add_account({"hatch_sess": "a1", "hatch_vml": "a1", "hatch_native_auth_device": "a1"}, "acc1-p1")
@@ -134,6 +134,14 @@ with tempfile.TemporaryDirectory() as home:
                 "A blue ball rolling on a white floor.", "video", 300,
                 deadline=app.time.monotonic() + 300,
             )
+        with patch.object(app.engine, "generate", side_effect=app.MuseSubmissionUnknown("发送状态未知")) as send:
+            try:
+                app._run_generation_locked("mock", "video", 300, deadline=app.time.monotonic() + 300)
+            except app.MuseSubmissionUnknown:
+                pass
+            else:
+                raise AssertionError("unknown submission should return for verification")
+            send.assert_called_once()
     finally:
         for p in reversed(common):
             p.stop()

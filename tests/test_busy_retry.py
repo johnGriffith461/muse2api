@@ -101,8 +101,8 @@ with tempfile.TemporaryDirectory() as home:
         raise app.MuseGenerationError("等待生成超时，未出现新的生成结果")
 
     calls, exc = run(busy_then_timeout, account_id=first["id"])
-    assert exc is outage, exc
-    print("PASS: a retry that times out still reports the outage")
+    assert isinstance(exc, app.MuseGenerationError) and "等待生成超时" in str(exc), exc
+    print("PASS: video reports the final timeout after a busy response")
 
     def refuse(n):
         raise app.MuseModelRefusalError("模型未生成媒体，仅返回文本: 地区不可用")

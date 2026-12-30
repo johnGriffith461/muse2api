@@ -23,9 +23,10 @@ OpenAI 兼容:
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 import asyncio
+from concurrent.futures import Future
 import copy
 from contextlib import contextmanager
 import base64
@@ -45,24 +46,28 @@ import time
 import uuid
 import zipfile
 import media_library
+from generation_timing import video_quality, video_phases
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                Response, StreamingResponse)
-from pydantic import model_validator, BaseModel, Field, SecretStr, field_validator
+from starlette.datastructures import UploadFile
+from pydantic import ValidationError, model_validator, BaseModel, Field, SecretStr, field_validator
 
 from config import API_KEY_FROM_ENV, CFG
 from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     MAX_REFERENCE_IMAGES, MAX_REFERENCE_TOTAL_BYTES,
                     REFERENCE_MIME_EXT, MuseAttachmentRejectedError, MuseAuthError,
-                    MuseEngine, MuseGenerationError, MuseResultUnavailable,
+                    MuseEngine, MuseGenerationError, MuseResultUnavailable, MuseSubmissionUnknown,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
 from engine import MuseDeliveryError, MuseProxyError, MuseQuotaExhaustedError, MuseServiceBusyError, MuseSessionUnavailable
 import shutil
 from store import (
     EPHEMERAL_AUTH_COOKIES,
     Store,
+    account_health,
+    health_guard,
     account_expiry,
     clean_auth_cookies,
     min_expiry,
@@ -672,6 +677,10 @@ class ImageRequest(BaseModel):
 
 
 class VideoRequest(BaseModel):
+    request_id: str | None = Field(default=None, max_length=256)
+    retake_of: str | None = Field(default=None, max_length=64)
+    batch: str = Field(default='', max_length=60)
+    shot: int | None = Field(default=None, ge=1, le=99999)
     prompt: str
     model: str = "muse-video"
     duration: int | None = None
@@ -1775,10 +1784,13 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 return res, cur_acc["id"]
             except Exception as exc:  # noqa: BLE001 - dispatched below
                 trace('failure', diagnostic_reason(exc))
+                if isinstance(exc, MuseSubmissionUnknown):
+                    trace('stop', 'delivery')
+                    raise
                 if isinstance(exc, MuseResultUnavailable):
                     trace('stop', 'retrieval')
                     raise
-                if delivered and kind == 'video' and diagnostics:
+                if delivered:
                     # A bookkeeping failure after retrieval must not send a second request.
                     raise
                 if cancelled():
@@ -1788,8 +1800,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 last_exc = _record_generation_failure(cur_acc, exc, kind=kind)
             if on_error:
                 on_error(str(last_exc))
-        # A retry that only ran out of time says less than the outage that caused it.
-        if first_busy is not None and not isinstance(last_exc, (MuseServiceBusyError, MuseModelRefusalError,
+        # Video callers need the final attempt outcome. Earlier failures stay in diagnostics.
+        if kind != 'video' and first_busy is not None and not isinstance(last_exc, (MuseServiceBusyError, MuseModelRefusalError,
                                                                  MuseAttachmentRejectedError, MuseAuthError)):
             raise first_busy
         raise last_exc
@@ -2144,9 +2156,227 @@ def _recover_video(task):
     return None
 
 
-@app.post("/v1/videos")
-@app.post("/v1/videos/generations")
-async def create_video(req: VideoRequest, _=Depends(auth)):
+VIDEO_TASK_LOCK = threading.Lock()
+_video_preparing = {}
+_video_admission_lock = threading.Lock()
+_video_admissions = 0
+
+
+def _video_request_id(header, alternate, body):
+    values = [v for v in (header, alternate, body) if isinstance(v, str) and v.strip()]
+    if not values:
+        return None
+    if len(set(values)) > 1 or len(values[0]) > 256:
+        raise HTTPException(400, '视频提交编号冲突或超过 256 字符')
+    return hashlib.sha256(values[0].encode()).hexdigest()
+
+
+def _video_advice(task):
+    status = task['status']
+    if status in ('processing', 'queued'):
+        return dict(next_action='poll', poll_after=5)
+    if status == 'completed':
+        return dict(next_action='download', content_url=f"/v1/videos/{task['id']}/content")
+    diagnostics = task.get('diagnostics') or {}
+    reason = diagnostics.get('result')
+    message = str(task.get('error') or '')
+    if (reason == 'queue' or '排队时限' in message) and not task.get('started_at') and not diagnostics.get('attempts'):
+        return dict(next_action='retry_later', error_code='queue_timeout')
+    if reason in ('rejected', 'refusal') or '参数错误' in message:
+        return dict(next_action='check_input', error_code='request_rejected')
+    if reason in ('delivery','retrieval','no_result','timeout','busy','deadline','queue') or any(
+            term in message for term in ('发送状态未知', '服务重启', '未能取回', '未出现新的生成结果', '超时')):
+        return dict(next_action='verify_result', error_code='result_unconfirmed')
+    return dict(next_action='inspect_error', error_code='generation_failed')
+
+
+
+def _video_ack(task):
+    return {"id": task["id"], "task_id": task["id"], "object": "video.task",
+            "status": task["status"], "progress": task.get("progress", 10),
+            "created_at": task["created_at"], "batch": task.get("batch"), "shot": task.get("shot"),
+            "duration": task.get("duration"), "size": task.get("size"), **_video_advice(task)}
+
+
+def _existing_video(key, fingerprint=None):
+    if key:
+        for item in store.list_tasks(sys.maxsize):
+            if item.get('video_request_key') == key:
+                if fingerprint and item.get('video_request_hash') != fingerprint:
+                    raise HTTPException(409, '该提交编号已用于不同的视频参数')
+                return _video_ack(item)
+    return None
+
+
+@app.get('/v1/videos/submission')
+@app.get('/admin/video-submission')
+def video_submission(idempotency_key: str | None = Header(default=None, max_length=256),
+                     x_idempotency_key: str | None = Header(default=None, max_length=256), _=Depends(auth)):
+    key = _video_request_id(idempotency_key, x_idempotency_key, None)
+    if not key:
+        raise HTTPException(400, '请提供 Idempotency-Key')
+    result = _existing_video(key)
+    if result and result.get("status") == "failed":
+        result = _video_ack(_checked_video_task(result["id"]))
+    if not result:
+        raise HTTPException(404, '暂未找到这次提交，请稍后再核对')
+    return result
+
+
+_VIDEO_UPLOAD_GROUPS = {
+    'input_reference': 'images', 'reference_image': 'images', 'image': 'images',
+    'images': 'images', 'video': 'videos', 'videos': 'videos',
+    'audio': 'audios', 'audios': 'audios', 'file': 'files', 'files': 'files',
+}
+
+
+async def _video_form(request: Request) -> dict:
+    length = request.headers.get('content-length', '')
+    if length.isdecimal() and int(length) > MAX_REFERENCE_TOTAL_BYTES + 2 * 1024 * 1024:
+        raise HTTPException(413, '上传请求过大')
+    fields = {}
+    total = 0
+    async with request.form(max_files=MAX_REFERENCE_IMAGES, max_fields=40) as form:
+        for name, value in form.multi_items():
+            name = name.removesuffix('[]')
+            group = _VIDEO_UPLOAD_GROUPS.get(name)
+            if group:
+                if isinstance(value, UploadFile):
+                    mime = (value.content_type or 'application/octet-stream').split(';')[0].strip().lower()
+                    if mime not in REFERENCE_MIME_EXT and not _generic_upload_mime(mime):
+                        raise HTTPException(400, f'{name} 文件类型不受支持')
+                    if value.size is not None and value.size > MAX_REFERENCE_IMAGE_BYTES:
+                        raise HTTPException(400, f'{name} 单个文件超过 40 MiB')
+                    content = await value.read(MAX_REFERENCE_IMAGE_BYTES + 1)
+                    total += len(content)
+                    if not content or len(content) > MAX_REFERENCE_IMAGE_BYTES:
+                        raise HTTPException(400, f'{name} 文件为空或超过 40 MiB')
+                    if total > MAX_REFERENCE_TOTAL_BYTES:
+                        raise HTTPException(400, '参考素材总大小超过 100 MiB')
+                    encoded = await asyncio.to_thread(base64.b64encode, content)
+                    value = f'data:{mime};base64,{encoded.decode("ascii")}'
+                    del content, encoded
+                fields.setdefault(group, []).append(value)
+            elif isinstance(value, UploadFile) or name not in VideoRequest.model_fields:
+                raise HTTPException(400, '不支持的视频表单字段')
+            elif name in fields:
+                raise HTTPException(400, f'{name} 只能填写一次')
+            else:
+                fields[name] = value
+    return fields
+
+
+async def _video_body(request: Request) -> VideoRequest:
+    content_type = request.headers.get('content-type', '').partition(';')[0].lower().strip()
+    try:
+        if content_type == 'multipart/form-data':
+            body = await _video_form(request)
+        elif not content_type or content_type == 'application/json' or content_type.endswith('+json'):
+            body = await request.json()
+        else:
+            raise HTTPException(415, '请使用 application/json 或 multipart/form-data')
+        return VideoRequest.model_validate(body)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(422, '视频请求 JSON 格式错误') from exc
+
+
+_VIDEO_BODY_DOC = {'requestBody': {'required': True, 'content': {
+    'application/json': {'schema': VideoRequest.model_json_schema()},
+    'multipart/form-data': {'schema': {
+        'type': 'object', 'required': ['prompt'], 'properties': {
+            **VideoRequest.model_json_schema()['properties'],
+            **{field: {'type': 'array', 'items': {'type': 'string', 'format': 'binary'}}
+               for field in ('images', 'videos', 'audios', 'files')},
+            'input_reference': {'type': 'string', 'format': 'binary'},
+        },
+    }},
+}}}
+
+
+@app.post("/v1/videos", openapi_extra=_VIDEO_BODY_DOC)
+@app.post("/v1/videos/generations", openapi_extra=_VIDEO_BODY_DOC)
+async def _video_endpoint(_=Depends(auth), req: VideoRequest = Depends(_video_body),
+                          idempotency_key: str | None = Header(default=None, max_length=256),
+                          x_idempotency_key: str | None = Header(default=None, max_length=256)):
+    return await create_video(req, _, idempotency_key, x_idempotency_key)
+
+
+async def create_video(req: VideoRequest, _=Depends(auth),
+                       idempotency_key: str | None = Header(default=None, max_length=256),
+                       x_idempotency_key: str | None = Header(default=None, max_length=256)):
+    global _video_admissions
+    key = _video_request_id(idempotency_key, x_idempotency_key, req.request_id)
+    fingerprint = None
+    if key:
+        # Preserve fingerprints written by older versions. The transport ID is not a parameter.
+        fingerprint = await asyncio.to_thread(_video_fingerprint, req)
+        existing = await asyncio.to_thread(_existing_video, key, fingerprint)
+        if existing:
+            return existing
+    with _video_admission_lock:
+        pending = _video_preparing.get(key)
+        if pending and pending[0] != fingerprint:
+            raise HTTPException(409, '该提交编号已用于不同的视频参数')
+        if not pending:
+            if _video_admissions >= max(32, CFG.max_concurrency * 4):
+                raise HTTPException(429, '视频提交繁忙，请稍后重试', headers={'Retry-After':'5'})
+            _video_admissions += 1
+            if key:
+                result = Future()
+                _video_preparing[key] = (fingerprint, result)
+    if pending:
+        return await asyncio.shield(asyncio.wrap_future(pending[1]))
+    try:
+        ack = await _accept_video(req, key, fingerprint)
+        if key:
+            result.set_result(ack)
+        return ack
+    except BaseException as exc:
+        if key:
+            result.set_exception(exc)
+        raise
+    finally:
+        with _video_admission_lock:
+            _video_admissions -= 1
+            if key:
+                _video_preparing.pop(key, None)
+
+
+def _prepare_video_sources(sources):
+    # Reuse identical reference inputs within a submission, preserving position and byte limits.
+    if not all(isinstance(s, str) for s in sources) or len(set(sources)) == len(sources):
+        return _prepare_reference_images(sources)
+    unique = list(dict.fromkeys(sources))
+    prepared = dict(zip(unique, _prepare_reference_images(unique)))
+    ordered = [prepared[source] for source in sources]
+    total = 0
+    for item in ordered:
+        payload = item.split(',', 1)[1]
+        total += len(payload) // 4 * 3 - (len(payload) - len(payload.rstrip('=')))
+    if total > MAX_REFERENCE_TOTAL_BYTES:
+        raise HTTPException(400, '参考素材总大小超过限制')
+    return ordered
+
+
+def _video_fingerprint(req):
+    payload = req.model_dump(mode='json', exclude={'request_id'})
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+async def _accept_video(req, key, fingerprint):
+    batch = req.batch.strip()
+    if req.retake_of and not (batch and req.shot):
+        raise HTTPException(400, '补拍需要原批次和镜头号')
+    if req.shot and not batch:
+        raise HTTPException(400, '指定镜头号时请填写批次名称')
+    if not req.prompt.strip():
+        raise HTTPException(400, '视频提示词不能为空')
+    if req.duration is not None and req.seconds is not None and req.duration != req.seconds:
+        raise HTTPException(400, 'duration 和 seconds 不一致，请只传一个时长')
+    if req.timeout is not None and req.timeout < 0:
+        raise HTTPException(400, 'timeout 不能为负数')
     live_video_accounts = [
         a for a in store.accounts
         if a.get("enabled", True) and a.get("cookies") and a.get("ok") is not False
@@ -2161,8 +2391,8 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
             detail = "无可用渠道：暂无未冷却的可用视频账号，请稍后再试或导入新账号"
         raise HTTPException(503, detail=detail)
 
-    ref_images = await asyncio.to_thread(
-        _prepare_reference_images, _video_references(req))
+    sources = _video_references(req)
+    ref_images = await asyncio.to_thread(_prepare_video_sources, sources) if sources else []
     kinds = _reference_kinds(ref_images)
     if (req.video_mode or "").strip().lower() in ("edit", "restyle", "编辑"):
         ref_images, kinds = videos_first(ref_images, kinds)
@@ -2170,10 +2400,16 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
     prompt = build_video_prompt(req, kinds)
     req_dur = req.duration if req.duration is not None else req.seconds
     timeout = req.timeout or default_video_timeout(req_dur, CFG.video_timeout)
-    task = store.create_task("video", req.prompt)
-    store.update_task(task["id"], api_prompt=prompt, queue_elapsed=0.0)
+    return await asyncio.to_thread(_start_video, req, batch, prompt, req_dur, key, fingerprint,
+                                   ref_images, timeout)
 
-    store.update_task(task["id"], progress=10)
+
+def _start_video(req, batch, prompt, req_dur, key, fingerprint, ref_images, timeout):
+    # A disconnect must not interrupt the handoff after the task is persisted.
+    with VIDEO_TASK_LOCK:
+        task, ack = _reserve_video(req, batch, prompt, req_dur, key, fingerprint)
+    if task is None:
+        return ack
 
     def worker():
         timing = TaskTiming(store, task["id"])
@@ -2200,17 +2436,142 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
         finally:
             _notify_result(task["id"])
 
-    threading.Thread(target=worker, daemon=True).start()
-    return {"id": task["id"], "task_id": task["id"], "object": "video.task", "status": "queued",
-            "progress": 10, "created_at": task["created_at"]}
+    try:
+        threading.Thread(target=worker, daemon=True).start()
+    except RuntimeError:
+        store.update_task(task['id'], status='failed', error='未能启动视频任务')
+        _notify_result(task['id'])
+        raise HTTPException(503, '未能启动视频任务')
+    return ack
+
+
+def _reserve_video(req, batch, prompt, req_dur, key, fingerprint):
+    # Concurrent submissions can finish preparing references in either order.
+    existing = _existing_video(key, fingerprint)
+    if existing:
+        return None, existing
+    shot = req.shot
+    take = 1
+    if batch:
+        shots = [t for t in store.library_tasks() if t.get('batch') == batch]
+        if shot is None:
+            shot = max((t.get('shot') or 0 for t in shots), default=0) + 1
+        versions = [t for t in shots if t.get('shot') == shot]
+        if req.retake_of:
+            if not any(t['id'] == req.retake_of for t in versions):
+                raise HTTPException(409, '原镜头已变更，请回到任务中心重新选择')
+            if any(media_library.status_of(t) in ('queued', 'processing') for t in versions):
+                raise HTTPException(409, '该镜头已有任务进行中')
+            take = max(t.get('take', 1) for t in versions) + 1
+        elif versions or shot > 99999:
+            raise HTTPException(409, '镜头号已使用，请在任务中心选择补拍或换一个号码')
+    limit = max(32, CFG.max_concurrency * 4)
+    if sum(t.get('kind') == 'video' and t.get('status') == 'queued'
+           for t in store.list_tasks(sys.maxsize)) >= limit:
+        raise HTTPException(429, '视频队列已满，请稍后重试', headers={'Retry-After':'5'})
+    task = store.create_task('video', req.prompt, api_prompt=prompt, queue_elapsed=0.0,
+                             progress=10, batch=batch, shot=shot, take=take,
+                             duration=video_seconds(req_dur), size=video_ratio(req.aspect_ratio, req.size),
+                             video_request_key=key, video_request_hash=fingerprint)
+    return task, _video_ack(task)
+
+
+class VideoBatchResume(BaseModel):
+    batch: str = Field(min_length=1, max_length=60)
+    shots: list[VideoRequest] = Field(min_length=1, max_length=30)
+    dry_run: bool = Field(default=True, strict=True)
+
+
+def _resume_snapshot(batch, shots):
+    numbers = {req.shot for req in shots}
+    available = set(os.listdir(CFG.media_dir)) if os.path.isdir(CFG.media_dir) else set()
+    records = [t for t in store.library_tasks(available) if t.get('batch') == batch
+               and t.get('shot') in numbers and t.get('kind') == 'video']
+    result = {}
+    for (_, number), versions, selected, status in media_library.shot_groups(records, available):
+        active = next((v for v in versions if media_library.status_of(v) in ('queued', 'processing')), None)
+        if active:
+            selected = active
+            status = media_library.status_of(active)
+        if status == 'succeeded':
+            status = 'completed'
+        result[number] = dict(shot=number, id=selected['id'], status=status,
+                              action='skip' if status in ('queued', 'processing', 'completed') else 'review')
+    return result
+
+
+@app.post('/v1/videos/batch/resume')
+@app.post('/admin/video-batch/resume')
+async def resume_video_batch(plan: VideoBatchResume, _=Depends(auth)):
+    batch = plan.batch.strip()
+    numbers = [item.shot for item in plan.shots]
+    if not batch or None in numbers or len(set(numbers)) != len(numbers):
+        raise HTTPException(400, '请填写批次和互不重复的镜头号')
+    if any(item.retake_of or item.batch.strip() not in ('', batch) for item in plan.shots):
+        raise HTTPException(400, '续交使用同一批次，补拍请单独指定原任务')
+    for item in plan.shots:
+        if not item.prompt.strip() or (item.duration is not None and item.seconds is not None
+                                      and item.duration != item.seconds):
+            raise HTTPException(400, f'镜头 {item.shot} 缺少提示词或时长冲突')
+        _video_references(item)
+    existing = await asyncio.to_thread(_resume_snapshot, batch, plan.shots)
+    rows = []
+    paused = False
+    for item in plan.shots:
+        if item.shot in existing:
+            rows.append(existing[item.shot])
+            continue
+        if paused:
+            rows.append(dict(shot=item.shot, action='deferred', status='not_submitted'))
+            continue
+        if plan.dry_run:
+            rows.append(dict(shot=item.shot, action='submit', status='missing_shot'))
+            continue
+        req = item.model_copy(update={'batch': batch})
+        try:
+            ack = await create_video(req, _, None, None)
+            rows.append(dict(shot=item.shot, id=ack['id'], status=ack['status'], action='accepted'))
+        except HTTPException as exc:
+            paused = exc.status_code in (429, 503)
+            rows.append(dict(shot=item.shot, action='review', status='error',
+                             code=exc.status_code, message=str(exc.detail)[:200]))
+    return dict(batch=batch, dry_run=plan.dry_run, shots=rows)
 
 
 @app.get("/v1/videos/{task_id}")
 @app.get("/v1/videos/generations/{task_id}")
-def get_video(task_id: str, _=Depends(auth)):
-    t = store.get_task(task_id)
-    if not t:
+async def query_video(task_id: str, response: Response,
+                      wait: Annotated[int, Query(ge=0, le=25)] = 0, _=Depends(auth)):
+    if wait:
+        await _wait_ready({task_id}, wait)
+    out = await asyncio.to_thread(get_video, task_id)
+    response.headers['Cache-Control'] = 'private, no-store'
+    if out.get('poll_after'):
+        response.headers['Retry-After'] = str(out['poll_after'])
+    return out
+
+
+def _checked_video_task(task_id: str):
+    """All read paths use the same verified receipt, including direct downloads."""
+    task = store.get_task(task_id)
+    if not task or (task.get('kind') and task['kind'] != 'video'):
         raise HTTPException(404, "task 不存在")
+    if task.get('status') != 'failed':
+        return task
+    restored = _recover_video(task)
+    if not restored:
+        return task
+    with VIDEO_TASK_LOCK:
+        current = store.get_task(task_id)
+        if not current:
+            raise HTTPException(404, "task 不存在")
+        if current['status'] == 'failed' and current.get('diagnostics') == task.get('diagnostics'):
+            current = store.update_task(task_id, **restored)
+        return current
+
+
+def get_video(task_id: str, _=Depends(auth)):
+    t = _checked_video_task(task_id)
     out = dict(t)
     status = out.get("status")
     if status in ("succeeded", "success", "done"):
@@ -2227,9 +2588,28 @@ def get_video(task_id: str, _=Depends(auth)):
         out["url"] = vurl
         if "video" not in out:
             out["video"] = {"url": vurl}
+    out.update(_video_advice(out))
+    phases = video_phases(out)
+    if phases:
+        out['phase_seconds'] = phases
+    quality = video_quality(out, CFG.media_dir)
+    if quality:
+        out['quality'] = quality
+        if quality['status'] in ('short', 'long'):
+            out.update(next_action='review_duration', warning_code='duration_mismatch')
+    out['task_id'] = task_id
+    out.pop('video_request_hash', None)
+    out.pop('video_request_key', None)
+    if out['status'] == 'completed':
+        filename = media_library.filename(out)
+        if filename and not os.path.isfile(os.path.join(CFG.media_dir, filename)):
+            out.update(next_action='check_file', error_code='file_missing')
+            out.pop('content_url', None)
     return out
 
 
+@app.get("/v1/videos/generations/{task_id}/content")
+@app.head("/v1/videos/generations/{task_id}/content")
 @app.get("/v1/videos/{task_id}/content")
 @app.head("/v1/videos/{task_id}/content")
 def get_video_content(task_id: str, _=Depends(auth)):
@@ -2239,11 +2619,7 @@ def get_video_content(task_id: str, _=Depends(auth)):
     `GET /v1/videos/{task_id}/content`；补上这个路由后，网关即可代理成片，
     不必再把结果地址写回它自己的 /content（那会形成 410 代理回环）。
     """
-    t = store.get_task(task_id)
-    if not t:
-        raise HTTPException(404, "task 不存在")
-    if t.get("kind") and t.get("kind") != "video":
-        raise HTTPException(404, "该任务不是视频任务")
+    t = _checked_video_task(task_id)
     result = t.get("result") if isinstance(t.get("result"), dict) else {}
     url = t.get("url") or result.get("url") or ""
     name = result.get("filename") or os.path.basename(str(url).split("?", 1)[0])
@@ -2253,7 +2629,8 @@ def get_video_content(task_id: str, _=Depends(auth)):
     path = os.path.join(CFG.media_dir, name)
     if not os.path.isfile(path):
         raise HTTPException(404, "文件不存在")
-    return FileResponse(path, media_type="video/mp4", filename=name,
+    mime = {'.webm':'video/webm', '.mov':'video/quicktime'}.get(os.path.splitext(name)[1].lower(), 'video/mp4')
+    return FileResponse(path, media_type=mime, filename=name,
                         headers={"Cache-Control": "private, no-store"})
 
 
@@ -2907,7 +3284,7 @@ def add_account(req: AccountRequest, _=Depends(auth)):
 
     # 验活结论只作参考，不写进 warning：导入当下网络抖动、上游限流都会让
     # 验活失败，把它当成"号坏了"会让每一次正常导入都弹告警。
-    # 真正的废弃由随后的自动保活判定（ok=False 会每轮重试自愈）。
+    # 检查失败后等待人工核对。
     dead = [v for v in verified if not v.get("ok")]
     warn_parts: list[str] = []
     if missing:
@@ -2924,7 +3301,7 @@ def _quick_verify_account(aid: str) -> dict:
 
     验活失败**不写 ok=False**：导入当下网络抖动、上游限流、代理刚切都会失败，
     把号直接标成"异常"会让它被当成废号，而其实只是这次没连上。
-    真正的废弃交给随后的自动保活判定（ok=False 会每轮重试自愈）。
+    检查失败会单独记入健康状态，暂停自动检查。
     """
     acc = store.get_account(aid)
     if not acc:
@@ -3369,6 +3746,11 @@ async def wait_for_results(ids: str, _=Depends(auth)):
     task_ids = set(ids.split(','))
     if len(task_ids) > 32 or any(not re.fullmatch(r'task_[a-f0-9]{20}', tid) for tid in task_ids):
         raise HTTPException(400, '任务编号无效')
+    ready = await _wait_ready(task_ids, 12)
+    return JSONResponse({'ready': ready}, headers={'Cache-Control': 'no-store'})
+
+
+async def _wait_ready(task_ids, timeout):
     event = asyncio.Event()
     waiter = (asyncio.get_running_loop(), event)
     with _waiter_lock:
@@ -3378,14 +3760,14 @@ async def wait_for_results(ids: str, _=Depends(auth)):
         def finished():
             return [tid for tid in task_ids if (store.get_task(tid) or {}).get('status')
                     not in ('queued', 'processing')]
-        ready = finished()
+        ready = await asyncio.to_thread(finished)
         if not ready:
             try:
-                await asyncio.wait_for(event.wait(), timeout=12)
+                await asyncio.wait_for(event.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 pass
-            ready = finished()
-        return JSONResponse({'ready': ready}, headers={'Cache-Control': 'no-store'})
+            ready = await asyncio.to_thread(finished)
+        return ready
     finally:
         with _waiter_lock:
             for tid in task_ids:
@@ -3404,6 +3786,8 @@ def admin_tasks(limit: int = 50, _=Depends(auth)):
 @app.delete("/admin/tasks/{tid}")
 def del_task(tid: str, _=Depends(auth)):
     if not store.delete_task(tid):
+        if store.get_task(tid):
+            raise HTTPException(409, '排队或处理中任务受保护，请在结束后删除')
         raise HTTPException(404, "任务不存在")
     return {"deleted": True}
 
@@ -3413,14 +3797,12 @@ def clear_tasks(payload: dict = Body(default={}), _=Depends(auth)):
     return {"removed": store.clear_tasks(int(payload.get("keep") or 0))}
 
 
-@app.get("/admin/media")
-def admin_media(_=Depends(auth)):
-    d = CFG.media_dir
+def _scan_media(d):
     items = []
     if os.path.isdir(d):
         for name in os.listdir(d):
             p = os.path.join(d, name)
-            if name.startswith('.') or os.path.islink(p) or not os.path.isfile(p):
+            if name.startswith('.') or name.endswith('.part') or os.path.islink(p) or not os.path.isfile(p):
                 continue
             ext = os.path.splitext(name)[1].lower()
             try:
@@ -3439,9 +3821,39 @@ def admin_media(_=Depends(auth)):
     return {"media": items, "count": len(items)}
 
 
+_media_index_lock = threading.Lock()
+_media_index = {}
+
+
+def _media_stamp(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+@app.get('/admin/media')
+def admin_media(_=Depends(auth)):
+    directory = CFG.media_dir
+    with _media_index_lock:
+        stamp = (directory, _media_stamp(directory), _media_stamp(os.path.join(directory, '..', 'media-favorites')),
+                 CFG.public_base)
+        if stamp != _media_index.get('stamp') or time.monotonic() >= _media_index.get('until', 0):
+            _media_index.update(stamp=stamp, data=_scan_media(directory), until=time.monotonic()+15)
+        return _media_index['data']
+
+
 @app.get("/admin/library")
 def console_library(request: Request, _=Depends(auth)):
-    return media_library.library_page(store.list_tasks(sys.maxsize), admin_media(_)["media"], request.query_params)
+    media = admin_media(_)['media']
+    tasks = store.library_tasks({m['name'] for m in media})
+    view = media_library.library_page(tasks, media, request.query_params)
+    rows = []
+    for task in view['tasks']:
+        quality = video_quality(task, CFG.media_dir)
+        rows.append(dict(task, quality=quality) if quality else task)
+    view['tasks'] = rows
+    return view
 
 
 @app.post("/admin/media/favorite")
@@ -3449,8 +3861,35 @@ def favorite_media(payload: dict = Body(...), _=Depends(auth)):
     return media_library.favorite(CFG.media_dir, payload.get("name"), payload.get("favorite"))
 
 
+@app.post("/admin/tasks/{tid}/select-take")
+def select_take(tid: str, _=Depends(auth)):
+    task = next((t for t in store.library_tasks() if t['id'] == tid), None)
+    if not task or not task.get('batch') or media_library.status_of(task) != 'succeeded':
+        raise HTTPException(409, '只能选用已完成的批次镜头')
+    media_library.media_file(CFG.media_dir, media_library.filename(task))
+    if not store.choose_take(tid):
+        raise HTTPException(404, '镜头已被删除')
+    return {"selected": tid}
+
+
 @app.post("/admin/media/archive")
 def media_archive(payload: dict = Body(...), _=Depends(auth)):
+    batch = payload.get('batch')
+    if batch:
+        if not isinstance(batch, str):
+            raise HTTPException(400, '无效批次')
+        tasks = [t for t in store.library_tasks() if t.get('batch') == batch]
+        available = {item['name'] for item in admin_media(_)['media']}
+        shots = sorted(media_library.shot_groups(tasks, available), key=lambda row: row[0][1])
+        ready = [task for _, _, task, status in shots if status == 'succeeded']
+        if not ready or (len(ready) < len(shots) and payload.get('partial') is not True):
+            raise HTTPException(409, '镜头尚未齐全，请刷新后下载已完成镜头')
+        paths = [media_library.media_file(CFG.media_dir, media_library.filename(t)) for t in ready]
+        labels = [f"{t['shot']:05d}{path.suffix}" for t, path in zip(ready, paths)]
+        return StreamingResponse(media_library.zip_stream(paths, labels), media_type='application/zip', headers={
+            'X-Shot-Count': str(len(paths)),
+            'Content-Disposition': 'attachment; filename=muse-batch.zip', 'X-Accel-Buffering':'no',
+            'Cache-Control':'private, no-store'})
     names = payload.get("names")
     if not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
         raise HTTPException(400, "请选择媒体文件")
@@ -3610,7 +4049,7 @@ def _probe_account_sync(aid: str, check_quota: bool = False) -> dict:
 
 
 async def run_keepalive_all(force: bool = False) -> dict:
-    """执行账号保活：force=True 时强制刷新所有启用账号，否则刷新临期/未检账号并保持 VM 热备。"""
+    """批量操作统一遵守暂停标记，手动批量检查也不能越过保护。"""
     async with KEEPALIVE_LOCK:
         now = int(time.time())
         KEEPALIVE_STATE["running"] = True
@@ -3621,9 +4060,16 @@ async def run_keepalive_all(force: bool = False) -> dict:
         try:
             include_disabled = getattr(CFG, "keepalive_disabled_accounts", False)
             accounts = [a for a in store.list_accounts() if include_disabled or a.get("enabled", True)]
+            guard = health_guard(accounts)
             for a in accounts:
                 aid = a["id"]
                 label = a.get("label", aid)
+                # 批量保护只冻结「自身已异常」的账号；健康号继续按 48h 租约续期，
+                # 否则一批号卡在待人工核对时，健康号也会被一起拖到租约到期。
+                if account_health(a)["paused"] or not a.get("enabled", True):
+                    reason = "账号待人工核对或已禁用"
+                    skipped.append({"id": aid, "label": label, "reason": reason})
+                    continue
                 exp_at = a.get("expires_at")
                 last_ka = a.get("last_keepalive") or 0
                 q = a.get("quota") or {}
@@ -3650,9 +4096,6 @@ async def run_keepalive_all(force: bool = False) -> dict:
                     # 额度快照过期也要跑一轮：不刷新的话面板上的周用量会一直是
                     # 导入那一刻的旧值，看不出哪个号已经撞墙。
                     or quota_stale
-                    # 已判定异常的账号每轮都重试自愈，不再等 6 小时。
-                    # 上游会话经常是"抖动一下就好"，等 6 小时等于白扔一个号。
-                    or a.get("ok") is False
                     or ((now - last_ka) > 6 * 3600 and
                         (not exp_at or exp_at - now < 36 * 3600 or
                          a.get("ok") is not True))
@@ -3667,12 +4110,15 @@ async def run_keepalive_all(force: bool = False) -> dict:
                 # 只在拿到锁时读，读不到就算了，绝不阻塞保活本身。
                 res = await asyncio.to_thread(_probe_account_sync, aid, bool(quota_stale))
                 results.append(res)
+                guard = health_guard(store.list_accounts())
                 log.info("【自动保活】账号 %s 执行结果: ok=%s expires_at=%s", label, res.get("ok"), res.get("expires_at"))
                 await asyncio.sleep(0.5)
 
             summary = {
                 "checked_at": now,
                 "refreshed_count": len(results),
+                "success_count": sum(bool(r.get("ok")) for r in results),
+                "health_guard": guard,
                 "refreshed": results,
                 "skipped_count": len(skipped),
                 "skipped": skipped,
@@ -3692,7 +4138,10 @@ def _warmup_browser_sync():
         return
     acc = None
     try:
-        acc = ACCOUNT_POOL.acquire(rotate=False, timeout=0.1, record_use=False)
+        # 已暂停的异常号不参与预热，避免一开浏览器就撞 401。
+        paused_ids = {a["id"] for a in store.list_accounts() if account_health(a)["paused"]}
+        acc = ACCOUNT_POOL.acquire(rotate=False, timeout=0.1, record_use=False,
+                                   extra_exclude=paused_ids)
         log.info("【浏览器预热】正在后台预热账号 %s (%s) 的热备标签页...", acc.get("label"), acc["id"])
         _bind_account_proxy(acc)
         refreshed = _renew_and_persist(acc["id"], wake_vm=True, force=False) or acc
@@ -3761,6 +4210,7 @@ async def _keepalive_loop():
     except Exception:
         pass
     try:
+        # 预热只挑可用账号；异常账号被暂停不应阻止健康号预热。
         await asyncio.to_thread(_warmup_browser_sync)
     except Exception as e:  # noqa: BLE001
         log.warning("【浏览器预热】异常: %s", e)
@@ -3794,6 +4244,9 @@ async def trigger_keepalive_all(force: bool = True, _=Depends(auth)):
 @app.post("/admin/accounts/{aid}/keepalive")
 async def trigger_keepalive_single(aid: str, _=Depends(auth)):
     """手动针对单个账号执行保活续期。"""
+    account = store.get_account(aid)
+    if account and account_health(account)["paused"]:
+        raise HTTPException(409, "检查已暂停，请先在官网核实登录状态")
     return await asyncio.to_thread(_probe_account_sync, aid, False)
 
 

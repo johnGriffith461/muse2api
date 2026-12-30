@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from engine import MuseEngine, MuseGenerationError, MuseResultUnavailable
-from generation_timing import TaskDiagnostics, current_attempt, verified_video
+from generation_timing import TaskDiagnostics, current_attempt, verified_video, video_quality, video_phases
 
 
 class LateResultTests(unittest.TestCase):
@@ -101,7 +101,7 @@ class LateResultTests(unittest.TestCase):
         self.engine._send.assert_called_once()
         snapshot = self.store.update_task.call_args.kwargs['diagnostics']
         task = dict(kind='video', id='task_a', status='processing', diagnostics=snapshot)
-        self.assertEqual(snapshot['attempts'][0]['extra_seconds'], 120)
+        self.assertEqual(snapshot['attempts'][0]['extra_seconds'], 45)
         for status in ['processing', 'failed']:
             restored = verified_video(dict(task, status=status), self.directory)
             self.assertEqual(restored['filename'], result['filename'])
@@ -116,6 +116,67 @@ class LateResultTests(unittest.TestCase):
         path.unlink()
         self.assertIsNone(verified_video(task, self.directory))
 
+    def test_duration_and_cache_invalidation(self):
+        path = self.directory / 'clip.mp4'
+        def clip(ms):
+            body = bytes(12) + (1000).to_bytes(4, 'big') + ms.to_bytes(4, 'big')
+            return b'\x00\x00\x00$moov\x00\x00\x00\x1cmvhd' + body
+        task = dict(kind='video', status='completed', result={'filename':path.name},
+                    api_prompt='全新文生视频创作：生成一个视频（时长严格为 24 秒）：场景')
+        path.write_bytes(clip(20040))
+        self.assertEqual(video_quality(task, self.directory)['difference_seconds'], -3.96)
+        self.assertEqual(video_quality(task, self.directory)['status'], 'short')
+        path.write_bytes(clip(24040) + bytes(4))
+        self.assertEqual(video_quality(task, self.directory)['status'], 'match')
+        self.assertEqual(video_quality(dict(task,duration=22), self.directory)['status'], 'long')
+        path.unlink()
+        self.assertEqual(video_quality(task, self.directory)['status'], 'unknown')
+
+    def test_observed_times_exclude_incomplete_attempts(self):
+        marks = dict(waiting=11, reply=12, video_card=99, candidate=102, published=102.3)
+        success = dict(start=1, result='success', events=marks)
+        phases = video_phases(dict(diagnostics=dict(attempts=[success, dict(events={})])))
+        self.assertEqual(phases, dict(prepare=10, first_reply=1, await_media=87,
+                                      preview_to_source=3, save=0.3))
+
+    def test_viewer_limit_preserves_late_source(self):
+        clock = [0.0]
+        self.engine.page = Mock()
+        self.engine.page.js.return_value = '{}'
+        self.engine._open_video_viewer = Mock(return_value=None)
+        self.engine.attachments.side_effect = lambda: [
+            dict(tid='video', videoWrapper=True, src='poster', vSrc='new' if clock[0] >= 22 else '', w=1280, h=720)]
+        with patch('engine.time.time', lambda: clock[0]), patch('engine.time.sleep',
+                lambda n: clock.__setitem__(0, clock[0] + n)):
+            att = self.engine._wait_attachment('', 24, 'video', video_signals=set())
+        self.assertEqual(att['vSrc'], 'new')
+        self.assertEqual(self.engine._open_video_viewer.call_count, 4)
+        self.assertLess(self.engine._open_video_viewer.call_args.kwargs['timeout'], 10)
+
+    def test_lost_click_reply_does_not_repeat(self):
+        from engine import MuseSubmissionUnknown
+        page = self.engine.page = Mock()
+        page.js.side_effect = ['{"x":2,"y":3}', 5, TimeoutError()]
+        with patch('engine.time.sleep'):
+            with self.assertRaises(MuseSubmissionUnknown):
+                MuseEngine._send(self.engine, 'hello')
+        self.assertEqual(page.js.call_count, 3)
+        self.assertTrue(all(c.args[0] != "Input.dispatchKeyEvent" for c in page.send.call_args_list))
+
+    def test_preview_recheck(self):
+        clock = [0.0]
+        def sleep(seconds):
+            clock[0] += seconds
+        self.engine.page = Mock()
+        self.engine.page.js.return_value = '{}'
+        self.engine.attachments.return_value = [dict(tid='video',videoWrapper=True,src='poster')]
+        self.engine._open_video_viewer = Mock(side_effect=[None,dict(src='video',w=1280,h=720)])
+        with patch('engine.time.time',lambda:clock[0]), patch('engine.time.sleep',sleep):
+            att = self.engine._wait_attachment('',10,'video',video_signals=set())
+        self.assertEqual(att['vSrc'],'video')
+        self.assertLess(clock[0],4)
+        self.assertIn('video_card',self.diag.data['attempts'][0]['events'])
+
     def test_no_extension_when_explicit(self):
         with self.assertRaises(MuseGenerationError):
             self.generate(0)
@@ -126,7 +187,27 @@ class LateResultTests(unittest.TestCase):
             self.generate(120, ready=False)
         self.engine._send.assert_called_once()
         self.engine._composer_unsent.assert_not_called()
-        self.assertEqual(self.diag.data['attempts'][0]['extra_seconds'], 120)
+        self.assertEqual(self.diag.data['attempts'][0]['extra_seconds'], 45)
+
+    def test_text_only_timeout_uses_short_grace(self):
+        with self.assertRaisesRegex(MuseGenerationError, '等待生成超时'):
+            self.generate(258, ready=False, deadline=222, reply='{"cnt":1,"txt":"收到","stop":true}')
+        self.assertEqual(self.diag.data['attempts'][0]['extra_seconds'], 45)
+        self.engine._send.assert_called_once()
+
+    def test_progress_keeps_late_delivery(self):
+        result = self.generate(258, deadline=222, ready_at=450,
+                               reply='{"cnt":1,"txt":"正在生成视频，请稍候。","stop":true}')
+        self.assertEqual(result['kind'], 'video')
+        self.assertEqual(self.diag.data['attempts'][0]['extra_seconds'], 258)
+        self.engine._send.assert_called_once()
+
+    def test_success_claim_keeps_late_delivery(self):
+        result = self.generate(258, deadline=222, ready_at=300,
+                               reply='{"cnt":1,"txt":"视频已生成，等待附件加载。"}')
+        self.assertEqual(result['kind'], 'video')
+        self.assertEqual(self.diag.data['attempts'][0]['extra_seconds'], 258)
+        self.engine._send.assert_called_once()
 
 
 if __name__ == '__main__':

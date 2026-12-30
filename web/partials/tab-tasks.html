@@ -57,7 +57,7 @@
             <span>刷新</span>
           </button>
           <button class="ghost mini" id="notifyTasks" onclick="toggleNotifications()">开启系统通知</button>
-          <button class="danger mini" onclick="clearTasks()">清空全部</button>
+          <button class="danger mini" onclick="clearTasks()">清除已结束记录</button>
         </div>
       </div>
 
@@ -71,12 +71,13 @@
           <option value="">状态：全部</option>
           <option value="active">进行中</option>
           <option value="today">今日完成</option>
-          <option value="missing">文件已清理</option>
+          <option value="missing">文件缺失</option>
           <option value="succeeded">已完成</option>
           <option value="processing">处理中</option>
           <option value="queued">排队中</option>
           <option value="failed">失败</option>
         </select>
+        <select id="taskBatch" class="filter-sel" onchange="onTaskFilterChange()" aria-label="按批次筛选"><option value="">全部批次</option></select>
         <select id="taskKindFilter" class="filter-sel" onchange="onTaskFilterChange()" aria-label="按类型筛选">
           <option value="">类型：全部</option>
           <option value="video">视频</option>
@@ -90,7 +91,25 @@
         <button type="button" class="ghost mini" id="taskFilterReset" style="display:none" onclick="resetTaskFilters()">重置</button>
       </div>
 
-      <div class="studio-head"><button type="button" class="ghost mini" onclick="toggleTaskSort()">创建时间 <span id="taskSortArrow">↓</span></button></div>
+      <div class="studio-head batch-bar">
+        <button id="taskSort" type="button" class="ghost mini" onclick="toggleTaskSort()">创建时间 <span id="taskSortArrow">↓</span></button>
+        <span id="batchSummary" class="subtle"></span>
+        <button class="mini" hidden id="downloadBatch" onclick="downloadSelectedMedia(true)">按镜头顺序下载整批</button>
+        <button class="ghost mini" id="missingTasks" hidden onclick="showTasks('missing')"></button>
+      </div>
+      <div id="batchReport" role="status" class="subtle"></div>
+      <section class="shot-board" aria-label="批次工作台">
+        <div class="studio-head"><h3>批次工作台</h3><div id="boardPager" class="actions"></div></div>
+        <div id="boardGrid"></div>
+      </section>
+      <dialog id="takeDialog" aria-labelledby="takeTitle" onclose="releaseTakes()">
+        <div class="studio-head"><h3 id="takeTitle">版本对比</h3>
+          <button class="ghost mini" onclick="this.closest('dialog').close()">关闭</button></div>
+        <div class="take-pair" id="takePair"></div>
+        <div class="actions"><button class="mini" onclick="playPair()">同步重播</button>
+          <button class="mini ghost" onclick="pausePair()">全部暂停</button>
+          <span id="takeMessage" role="status"></span></div>
+      </dialog>
       <div id="taskBody">加载中…</div>
 
       <div class="pager-bar" id="taskPager">

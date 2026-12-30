@@ -41,9 +41,14 @@
 
       <div class="actions filters" oninput="filterMedia()">
         <label class="favorites-filter"><input id="favoritesOnly" type="checkbox"> 只看收藏</label>
-        <input id="mediaSearch" type="search" aria-label="搜索媒体" placeholder="提示词、任务 ID 或文件名">
+        <label class="favorites-filter"><input id="unlinkedOnly" type="checkbox" onchange="filterMedia()"> 未关联任务 <span id="unlinkedCount"></span></label>
+        <input id="mediaSearch" type="search" aria-label="搜索媒体" placeholder="批次、提示词、任务 ID 或文件名">
         <input id="mediaDay" type="date" aria-label="文件日期（北京时间）">
         <button class="ghost mini" onclick="resetMedia()">重置</button>
+      </div>
+      <div class="media-space">
+        <span id="spaceSummary" role="status"></span>
+        <label class="favorites-filter"><input id="expireOnly" type="checkbox" onchange="filterMedia()">只看下次清理</label>
       </div>
       <p id="downloadReport" class="subtle" role="status"></p>
       <div class="grid" id="mediaGrid"><div class="empty">加载中…</div></div>

@@ -165,6 +165,87 @@ def _write(path: str, obj):
             os.unlink(tmp)
 
 
+def _failure_kind(note):
+    """Only explicit account restrictions qualify as restricted."""
+    for kind, pattern in (
+        ("rate_limited", r"\b429\b|too many requests|rate.?limit|请求过于频繁|限流"),
+        ("verification", r"captcha|checkpoint|identity verification|人脸|身份验证|验证身份|真人验证"),
+        ("restricted", r"account (?:is |has been )?(?:suspended|disabled|banned)|账号已被封禁|账号已停用|账号已受限"),
+        ("login", r"\b401\b|登录已失效|登录过期|会话已失效|请重新登录|认证失败"),
+        ("network", r"timeout|timed out|connection|network|代理异常|网络|连接失败|超时"),
+    ):
+        if re.search(pattern, note or "", re.I):
+            return kind
+    return "unknown"
+
+
+def account_health(account):
+    """Read old records conservatively. A check timestamp is not a failure count."""
+    if account.get("health"):
+        return dict(account["health"])
+    ok = account.get("ok")
+    checked = account.get("checked_at")
+    note = account.get("note") or ""
+    state = "healthy" if ok is True else "unknown"
+    if ok is False or note.startswith(("保活未确认", "测试未确认", "导入验活未", "代理异常")):
+        state = _failure_kind(note)
+    last_success = account.get("last_keepalive") or account.get("synced_at")
+    if ok is True and not note and checked:
+        last_success = checked
+    failed = ok is False or state not in ("healthy", "unknown") or note.startswith(
+        ("保活未确认", "测试未确认", "导入验活未", "代理异常"))
+    return dict(state=state, last_success=last_success, first_failure=None,
+                last_failure=checked if failed else None, failures=None if failed else 0,
+                paused=failed)
+
+
+def _record_health(account, ok, note, now):
+    health = account_health(account)
+    if ok is True:
+        health.update(state="healthy", last_success=now, failures=0, paused=False)
+        health.pop("rate_limited_at", None)
+    else:
+        kind = _failure_kind(note)
+        if not health["paused"]:
+            health.update(first_failure=now, first_kind=kind)
+        health.update(state=kind, last_failure=now, paused=True,
+                      failures=(health["failures"] or 0) + 1)
+        if kind == "rate_limited":
+            health["rate_limited_at"] = now
+    account["health"] = health
+
+
+def health_guard(accounts):
+    """Keep an unresolved cluster paused across restarts, even after its time window."""
+    incidents = {}
+    limited = 0
+    counts = {}
+    for a in accounts:
+        if not a.get("enabled", True):
+            continue
+        h = account_health(a)
+        kind = h["state"]
+        counts[kind] = counts.get(kind, 0) + 1
+        if not h["paused"]:
+            continue
+        if kind == "rate_limited" or h.get("rate_limited_at"):
+            limited += 1
+        stamp = h.get("first_failure") or h.get("last_failure")
+        if stamp:
+            incidents.setdefault(h.get("first_kind", kind), []).append(stamp)
+    if limited:
+        return dict(paused=True, reason="rate_limited", affected=limited, counts=counts)
+    for kind, times in incidents.items():
+        times.sort()
+        left = 0
+        for right, stamp in enumerate(times):
+            while stamp - times[left] > 900:
+                left += 1
+            if right - left >= 2:
+                return dict(paused=True, reason=kind, affected=len(times), counts=counts)
+    return dict(paused=False, counts=counts)
+
+
 class Store:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -224,6 +305,7 @@ class Store:
     @staticmethod
     def public_account(account: dict) -> dict:
         item = {k: v for k, v in account.items() if k not in ("cookies", "proxy")}
+        item["health"] = account_health(account)
         item["proxy"] = public_proxy(account.get("proxy"))
         item["cookie_count"] = len(account.get("cookies", {}))
         return item
@@ -886,7 +968,9 @@ class Store:
             now_ts = int(time.time())
             for a in self.accounts:
                 if a["id"] == aid:
-                    if ok is not None:
+                    if ok is not None or note.startswith(("保活未确认", "测试未确认", "导入验活未", "代理异常")):
+                        _record_health(a, ok, note, now_ts)
+                    if ok is not None and (ok or a["health"]["state"] not in ("rate_limited", "network")):
                         a["ok"] = ok
                     if ok is True:
                         a["last_keepalive"] = now_ts
@@ -902,9 +986,13 @@ class Store:
         with _LOCK:
             for a in self.accounts:
                 if a["id"] == aid:
-                    a["ok"] = ok
+                    now = int(time.time())
+                    if not ok or not note or note.startswith(("会话有效", "导入验活通过")):
+                        _record_health(a, ok, note, now)
+                    if ok or a["health"]["state"] not in ("rate_limited", "network"):
+                        a["ok"] = ok
                     a["note"] = note[:300]
-                    a["checked_at"] = int(time.time())
+                    a["checked_at"] = now
             _write(self.cfg.accounts_file, self.accounts)
 
     def get_account(self, aid: str) -> dict | None:
@@ -930,6 +1018,8 @@ class Store:
                         kw["cookies"], _ = clean_auth_cookies(kw["cookies"], None)
                     if "cookies_exp" in kw and kw["cookies_exp"] is not None:
                         _, kw["cookies_exp"] = clean_auth_cookies(None, kw["cookies_exp"])
+                    if "ok" in kw and kw["ok"] is None and a.get("health"):
+                        a["health"] = dict(a["health"], state="unknown")
                     for k, v in kw.items():
                         if v is not None or k == "ok":
                             a[k] = v
@@ -965,18 +1055,24 @@ class Store:
                           if a.get("enabled", True)
                           and a.get("expires_at") and a["expires_at"] <= now)
             return {"total": total, "enabled": enabled, "disabled": total - enabled,
+                    "health_guard": health_guard(self.accounts),
                     "healthy": healthy, "error": bad,
                     "expiring": expiring, "expired": expired}
 
     # ---------- 任务 ----------
-    def create_task(self, kind: str, prompt: str) -> dict:
+    def create_task(self, kind: str, prompt: str, **metadata) -> dict:
         with _LOCK:
             tid = "task_" + uuid.uuid4().hex[:20]
             t = {"id": tid, "object": "task", "kind": kind, "prompt": prompt,
                  "status": "queued", "created_at": int(time.time()),
                  "updated_at": int(time.time()), "result": None, "error": None}
+            t.update(metadata)
             self.tasks[tid] = t
-            _write(self.cfg.tasks_file, self.tasks)
+            try:
+                _write(self.cfg.tasks_file, self.tasks)
+            except Exception:
+                del self.tasks[tid]
+                raise
             self._last_task_disk_write = time.monotonic()
             return t
 
@@ -1011,20 +1107,96 @@ class Store:
                            key=lambda t: t.get("created_at") or 0, reverse=True)
             return items[:limit]
 
+    @property
+    def _media_index_path(self):
+        return os.path.join(os.path.dirname(self.cfg.tasks_file), 'media-records.json')
+
+    def _media_records(self):
+        # Read strictly so a damaged index cannot be overwritten by clearing tasks.
+        try:
+            with open(self._media_index_path, encoding='utf-8') as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+
+    def library_tasks(self, available=None):
+        """Merge file metadata into library views without reviving deleted jobs."""
+        with _LOCK:
+            records = self._media_records()
+            if available is None:
+                available = set(os.listdir(self.cfg.media_dir)) if records else set()
+            tasks = []
+            for tid, task in self.tasks.items():
+                if tid in records:
+                    task = dict(task, selected_take=records[tid].get('selected_take', False))
+                tasks.append(task)
+            expired = []
+            for tid, record in records.items():
+                if tid in self.tasks:
+                    continue
+                name = record['result']['filename']
+                if name in available:
+                    tasks.append(record)
+                elif not os.path.isfile(os.path.join(self.cfg.media_dir, name)):
+                    expired.append(tid)
+            if expired:
+                for tid in expired:
+                    del records[tid]
+                _write(self._media_index_path, records)
+            return sorted(tasks, key=lambda t: t.get('created_at') or 0, reverse=True)
+
+    def _preserve_media(self, removed):
+        import media_library
+        records = self._media_records()
+        changed = False
+        for task in removed:
+            if task['id'] in records or media_library.status_of(task) != 'succeeded':
+                continue
+            name = media_library.filename(task)
+            if not name or not os.path.isfile(os.path.join(self.cfg.media_dir, name)):
+                continue
+            records[task['id']] = media_library.media_record(task)
+            changed = True
+        if changed:
+            _write(self._media_index_path, records)
+
+    def choose_take(self, tid: str) -> bool:
+        with _LOCK:
+            import media_library
+            versions = self.library_tasks()
+            task = next((t for t in versions if t['id'] == tid), None)
+            if not task or not task.get('batch') or not task.get('shot'):
+                return False
+            records = self._media_records()
+            for other in versions:
+                if (other.get('batch'), other.get('shot')) != (task['batch'], task['shot']):
+                    continue
+                if other['id'] == tid or other.get('selected_take'):
+                    records[other['id']] = dict(media_library.media_record(other), selected_take=other['id'] == tid)
+            _write(self._media_index_path, records)
+            return True
+
+    @staticmethod
+    def _in_flight(task):
+        return task.get('status') in ('queued', 'pending', 'running', 'processing', 'in_progress')
+
     def delete_task(self, tid: str) -> bool:
         with _LOCK:
-            if tid in self.tasks:
-                del self.tasks[tid]
-                _write(self.cfg.tasks_file, self.tasks)
-                return True
-            return False
+            if tid not in self.tasks or self._in_flight(self.tasks[tid]):
+                return False
+            updated = dict(self.tasks)
+            self._preserve_media([updated.pop(tid)])
+            _write(self.cfg.tasks_file, updated)
+            self.tasks = updated
+            return True
 
     def clear_tasks(self, keep: int = 0) -> int:
         with _LOCK:
-            items = sorted(self.tasks.values(),
-                           key=lambda t: t.get("created_at") or 0, reverse=True)
-            keep_ids = {t["id"] for t in items[:keep]}
-            removed = len(self.tasks) - len(keep_ids)
-            self.tasks = {k: v for k, v in self.tasks.items() if k in keep_ids}
-            _write(self.cfg.tasks_file, self.tasks)
-            return max(0, removed)
+            items = sorted(self.tasks.values(), key=lambda t: t.get("created_at") or 0, reverse=True)
+            keep_ids = {t["id"] for t in items[:max(keep, 0)]}
+            updated = {k: v for k, v in self.tasks.items() if k in keep_ids or self._in_flight(v)}
+            removed = len(self.tasks) - len(updated)
+            self._preserve_media(t for k, t in self.tasks.items() if k not in updated)
+            _write(self.cfg.tasks_file, updated)
+            self.tasks = updated
+            return removed

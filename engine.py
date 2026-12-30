@@ -234,6 +234,10 @@ class MuseGenerationError(RuntimeError):
     pass
 
 
+class MuseSubmissionUnknown(MuseGenerationError):
+    """The send may already have reached Muse. Only check the original result."""
+
+
 class MuseResultUnavailable(MuseGenerationError):
     """A video was observed, so retrying generation risks double charging."""
 
@@ -1183,20 +1187,28 @@ class MuseEngine:
                 return (window.location.pathname !== '/thread/new') || bubbleCount > 0;
             })(%s)""" % ("true" if for_chat else "false"))
             if needs_nav:
+                previous = self.page.js("performance.timeOrigin")
                 self.page.send("Page.navigate", {"url": "https://muse.ai/thread/new"})
-                t_end = time.time() + 10.0
-                while time.time() < t_end:
-                    time.sleep(0.08)
-                    ready = self.page.js("""(function(){
-                        return document.readyState === 'complete'
-                            && !!document.querySelector('textarea')
-                            && document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]').length === 0;
-                    })()""")
-                    if ready:
-                        break
+                limit = time.monotonic() + 10
+                check = """(function(old){
+                    return performance.timeOrigin !== old && location.pathname === '/thread/new'
+                        && document.readyState !== 'loading'
+                        && !!(""" + self._EDITOR_JS + """)
+                        && !document.querySelector('div[class*="hatch-chat-groupable-bubble"]');
+                })(""" + json.dumps(previous) + ")"
+                while time.monotonic() < limit:
+                    time.sleep(0.1)
+                    try:
+                        if self.page.js(check, timeout=max(0.01, limit - time.monotonic())):
+                            break
+                    except Exception:
+                        continue
+                else:
+                    raise MuseGenerationError("新对话页面未就绪，已停止发送")
                 self._wait_ws_ready(self.page, timeout=12.0)
-        except Exception:
-            pass
+        except Exception as exc:
+            if not for_chat:
+                raise MuseGenerationError("无法确认新对话页面，已停止发送") from exc
 
     # Set by the app: persist cookies that muse.ai rotated during an engine-side renewal.
     cookie_sink = None
@@ -1489,6 +1501,7 @@ class MuseEngine:
         "  var primary = isVid ? (v || img) : (img || v);"
         "  var src = primary ? (primary.currentSrc || primary.src || '') : '';"
         "  var wrap = el.querySelector('[data-hatch-video-wrapper]');"
+        "  if(!src && wrap && img) src = img.currentSrc || img.src || '';"
         "  var isPresentation = (tid || '').indexOf('hatch-chat-attachment-presentation-') === 0;"
         "  if(!src && !isPresentation) return;"
         "  if(src && seen.has(src)) return;"
@@ -1527,15 +1540,19 @@ class MuseEngine:
     # 检查「文字真的进了输入框 + Send 按钮真的被渲染出来」。
     # 两个条件缺一不可：Send 按钮只有 React state 里有文字才会渲染 ——
     # 它在，就说明 React 真的收到了输入（不是 DOM value 被改了而已）。
+    _EDITOR_JS = """(function(){
+        const editors = Array.from(document.querySelectorAll('textarea')).filter(t =>
+            !t.disabled && !t.readOnly && t.getClientRects().length &&
+            getComputedStyle(t).visibility === 'visible' &&
+            !t.closest('aside,nav,[inert],[aria-hidden=true],[class*=hatch-chat-groupable-bubble]'));
+        return editors.length === 1 ? editors[0] : null;
+    })()"""
     _SEND_BUTTON_JS = r"""(function(){
         function visible(e){
             return e.getClientRects().length > 0
                 && getComputedStyle(e).visibility !== 'hidden';
         }
-        var ta = document.activeElement;
-        if (!ta || !ta.matches('textarea') || !visible(ta)) {
-            ta = Array.from(document.querySelectorAll('textarea')).find(visible);
-        }
+        var ta = """ + _EDITOR_JS + r""";
         if (!ta) return null;
         var label = /^(?:send(?:\s+message)?|发送(?:消息)?|發送(?:訊息)?|傳送(?:訊息)?|送出)$/i;
         var testId = /^(?:hatch-composer-send-button|composer-send-button|send-button)$/i;
@@ -1563,7 +1580,7 @@ class MuseEngine:
         " || b.getAttribute('aria-disabled') === 'true' || b.closest('[inert]')"
     )
     _SEND_STATE_JS = (
-        "(function(){var ta=document.querySelector('textarea');"
+        "(function(){var ta=" + _EDITOR_JS + ";"
         "var b=" + _SEND_BUTTON_JS + ";"
         "return JSON.stringify({v:ta?ta.value:'',btn:b?("
         + _SEND_DISABLED_JS + "?2:1):0});})()"
@@ -1576,27 +1593,28 @@ class MuseEngine:
     )
 
     def _send(self, prompt: str):
-        # 1. 确保 textarea 滚动到视口中央并获得真实焦点
-        try:
-            self.page.js("""(function(){
-                var ta = document.querySelector('textarea');
-                if (ta) {
-                    ta.scrollIntoView({block: 'center', inline: 'nearest'});
-                    ta.focus();
-                }
-            })()""")
-        except Exception:
-            pass
-        time.sleep(0.1)
-
-        rect = self.page.js(
-            "(function(){var t=document.querySelector('textarea');if(!t)return null;"
-            "var r=t.getBoundingClientRect();"
-            "return JSON.stringify({x:Math.round(r.left+r.width/2),"
-            "y:Math.round(r.top+r.height/2)});})()")
-        if not rect:
-            raise MuseGenerationError("找不到聊天输入框；请检查页面加载、服务器网络和账号代理，未确认会话失效")
-        c = json.loads(rect)
+        local = self._ensure_local()
+        limit = min(time.monotonic() + 10, getattr(local, "media_deadline", float("inf")))
+        locate = """(function(){
+            const ta = """ + self._EDITOR_JS + """;
+            if (!ta) return null;
+            ta.scrollIntoView({block:'center', inline:'nearest'});
+            ta.focus();
+            const r = ta.getBoundingClientRect();
+            if (r.width && r.height)
+                return JSON.stringify({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});
+        })()"""
+        while time.monotonic() < limit:
+            try:
+                rect = self.page.js(locate, timeout=max(0.01, limit - time.monotonic()))
+                if rect:
+                    c = json.loads(rect)
+                    break
+            except Exception:
+                pass
+            time.sleep(0.1)
+        else:
+            raise MuseGenerationError("找不到可用的聊天输入框，已停止发送")
         for t in ("mousePressed", "mouseReleased"):
             self.page.send("Input.dispatchMouseEvent",
                            {"type": t, "x": c["x"], "y": c["y"],
@@ -1606,7 +1624,7 @@ class MuseEngine:
         # 触发 React 18 原型 setter 以及 input/change 事件以同步发送按钮状态
         # （对于 DeepSeek/Codex 等 100KB+ 超长上下文，直接走原型 setter 仅需 <1s，避免 Input.insertText 逐字注入卡死）
         _SETTER_JS = (
-            "(function(t){var ta=document.querySelector('textarea');"
+            "(function(t){var ta=" + self._EDITOR_JS + ";"
             "if(!ta) return 0;"
             "ta.focus();"
             "var s=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;"
@@ -1615,20 +1633,23 @@ class MuseEngine:
             "ta.dispatchEvent(new Event('change',{bubbles:true}));"
             "return (ta.value||'').length;})(%s)")
         val_len = self.page.js(_SETTER_JS % json.dumps(prompt)) or 0
-        if not val_len and len(prompt) < 500:
-            self.page.send("Input.insertText", {"text": prompt})
-            self.page.js(_SETTER_JS % json.dumps(prompt))
+        if not val_len:
+            raise MuseGenerationError("提示词未写入，已停止发送")
 
         # 等待发送按钮就绪并点击
         clicked = "no-button"
-        t_deadline = time.time() + 3.0
-        while time.time() < t_deadline:
+        t_deadline = min(time.monotonic() + 3, getattr(local, "media_deadline", float("inf")))
+        while time.monotonic() < t_deadline:
             res = self._click_send()
+            if res not in ("clicked", "disabled", "no-button"):
+                raise MuseSubmissionUnknown("发送状态未知，点击回执丢失，请核对原任务")
             if res == "clicked":
                 clicked = "clicked"
                 break
             time.sleep(0.08)
 
+        if clicked != "clicked" and hasattr(local, "media_deadline"):
+            raise MuseGenerationError("发送按钮未就绪，本次未发送")
         if clicked != "clicked":
             # 兜底：Ctrl+Enter 或普通 Enter
             for combo in ({"modifiers": 1}, {}):
@@ -1698,22 +1719,25 @@ class MuseEngine:
     def _wait_attachment(self, baseline_src: str, timeout: int, expect: str,
                          on_progress=None, base_agent_cnt: int = 0,
                          base_att_cnt: int = 0, stop_event=None, baseline_sources=None,
-                         result_only=False, wait_for_video=False) -> dict | None:
+                         result_only=False, wait_for_video=False, video_signals=None) -> dict | None:
         baseline_sources = set(baseline_sources or ()) | {baseline_src}
         deadline = time.time() + timeout
         t_start = time.time()
         stable_src, stable_n = "", 0
         last_txt, txt_stable = "", 0
         claim_txt, claim_since = "", 0.0
+        failure_text, failure_since = "", 0.0
         refusal_last, refusal_stable = "", 0
         quota_last, quota_stable = "", 0
         seen_stop = False
         previous_state = None
         last_activity = t_start
         progress_sent = 0
-        resent = False
-        viewer_retry_at = 0.0
-        option_clicks = 0
+        viewer_attempts = {}
+        last_progress_text = ''
+        last_progress_at = None
+        stall_reported = False
+        selected_option_text = None
         option_txt, option_stable = "", 0
         option_retry_at = 0.0
         while time.time() < deadline:
@@ -1769,6 +1793,21 @@ class MuseEngine:
                 if ((a.get("vSrc") if expect == "video" else None) or a.get("src") or "") not in baseline_sources
             ]
             att = (unseen_atts[-1] if unseen_atts else matching_atts[-1]) if matching_atts else None
+            if expect == 'video':
+                # A newer poster can coexist with an already playable attachment.
+                playable = next((item for item in reversed(unseen_atts)
+                                 if item.get("vSrc") or (item.get("src") or "").endswith(
+                                     (".mp4", ".webm", ".mov"))), None)
+                if playable:
+                    att = playable
+                else:
+                    att = next((item for item in reversed(unseen_atts)
+                                if item.get("videoWrapper") and item.get("src")
+                                and time.time() >= viewer_attempts.get(item["src"], (0, 0))[1]), att)
+            if expect == 'video' and video_signals is not None and (pending_card or unseen_atts):
+                if 'attachment' not in video_signals:
+                    observe('video_card')
+                video_signals.add('attachment')
             if att:
                 src = att.get("src") or ""
                 v_src = att.get("vSrc") or ""
@@ -1792,10 +1831,16 @@ class MuseEngine:
                         return att
                 elif (expect == "video" and not check_src and att.get("videoWrapper")
                       and src and src not in baseline_sources
-                      and time.time() >= viewer_retry_at):
-                    # 聊天里只有封面：点开查看器取真正的 <video> 源，绝不拿封面冒充成品。
-                    resolved = self._open_video_viewer(src)
-                    viewer_retry_at = time.time() + 20.0
+                      and time.time() >= viewer_attempts.get(src, (0, 0))[1]):
+                    attempts, _ = viewer_attempts.get(src, (0, 0))
+                    remaining = deadline - time.time()
+                    if remaining <= 0:
+                        return None
+                    resolved = self._open_video_viewer(src, timeout=min(25.0, remaining),
+                                                       stop_event=stop_event)
+                    # Stop opening the same card, but keep watching for new sources.
+                    retry_at = time.time() + 2 ** (attempts + 1) if attempts < 3 else float("inf")
+                    viewer_attempts[src] = (attempts + 1, retry_at)
                     if resolved and resolved.get("src") and resolved["src"] not in baseline_sources:
                         found = dict(att)
                         found.update({"vSrc": resolved["src"], "w": resolved["w"],
@@ -1841,6 +1886,51 @@ class MuseEngine:
                 last_activity = time.time()
                 previous_state = state
 
+            if expect == 'video':
+                fresh = cur_txt if cur_cnt > base_agent_cnt else ''
+                new_card = pending_card or media_att_cnt > base_att_cnt
+                # A stale Stop indicator can outlast an explicit final failure.
+                # Require a stable negative outcome, never a busy notice alone.
+                terminal = re.search(
+                    r'(?:没有|未能|未|没能|无法)[^。！？\n]{0,10}(?:生成|产出|交付|得到|拿到)(?:成功|出|视频|成片|结果)|'
+                    r'(?:视频|成片|本次|这次).{0,10}(?:生成失败|未生成|没生成|失败了)|'
+                    r'(?:no video was generated|video generation failed|failed to generate (?:the |a )?video)',
+                    fresh, re.I)
+                ongoing = re.search(
+                    r'(?:正在|仍在|继续|还在|将会|稍后会|我会|已开始|已提交).{0,12}(?:生成|渲染|处理|重试|排队)|'
+                    r'(?:生成|排队|渲染|处理|重试)中|(?:已|已经|自动).{0,4}重试|'
+                    r'\b(?:retrying|rendering|generating|in progress|queued|will retry)\b', fresh, re.I)
+                if (has_stop and terminal and not ongoing and not new_card and not unseen_atts
+                        and not self._media_quota_exhausted(fresh)
+                        and not self._media_completion_claim(fresh)):
+                    if failure_text != fresh:
+                        failure_text, failure_since = fresh, time.time()
+                    elif time.time() - failure_since >= 12:
+                        if self._media_service_busy(fresh):
+                            raise MuseServiceBusyError('Muse 媒体服务暂时不可用，本次未生成媒体')
+                        raise MuseModelRefusalError('模型未生成媒体，仅返回文本: ' + self._clean_model_text(fresh))
+                else:
+                    failure_text = ''
+                if video_signals is not None:
+                    if self._media_completion_claim(fresh):
+                        if 'claim' not in video_signals:
+                            observe('completion_claim')
+                        video_signals.add('claim')
+                    elif fresh and not terminal and self._media_status_pending(fresh):
+                        if fresh != last_progress_text:
+                            if last_progress_at is None:
+                                observe('progress_note')
+                            elif stall_reported:
+                                observe('progress_resumed')
+                            last_progress_at = time.time()
+                            last_progress_text = fresh
+                            stall_reported = False
+                        video_signals.add('progress')
+                    if (not stall_reported and not video_signals.intersection({'attachment','claim'})
+                            and time.time() - (last_progress_at or t_start) >= 180):
+                        observe('stalled')
+                        stall_reported = True
+
             if on_progress:
                 milestone = 25 if seen_stop else 20
                 if cur_cnt > base_agent_cnt:
@@ -1853,27 +1943,20 @@ class MuseEngine:
                     except Exception:
                         pass
 
-            # 发出 25 秒后模型毫无回复、输入框里还留着附件 / 文字 = 这条消息没发出去。
-            # 补点一次发送；60 秒仍没发出就报错，交给外层换号重试（以前要干等到总超时 10 分钟）。
-            if elapsed > 25.0 and cur_cnt == base_agent_cnt:
-                unsent = self._composer_unsent()
-                if unsent and not resent:
-                    resent = True
-                    log.warning("提示词发出 %.0f 秒后仍在输入框（%s），补点一次发送", elapsed, unsent)
-                    self._click_send()
-                elif unsent and elapsed > 60.0:
-                    raise MuseGenerationError("提示词没有发出去（%s 仍在输入框里），终止等待并换号重试" % unsent)
+            # A lingering preview does not prove non-delivery. Never click a second time.
+            if elapsed > 60.0 and cur_cnt == base_agent_cnt and not pending_card and self._composer_unsent():
+                raise MuseSubmissionUnknown("发送状态未知，输入框仍有内容，请核对原任务")
 
             # A Stop button is also shown for messages never acknowledged by the gateway.
             if elapsed > 30.0 and cur_cnt == base_agent_cnt and re.search(
                     r"Still sending|Delivery not confirmed|正在发送|未确认送达", tail, re.I):
-                raise MuseDeliveryError(
-                    "提示词未成功送达后端（Still sending / Delivery not confirmed），终止等待并重试")
+                raise MuseSubmissionUnknown(
+                    "未成功送达或发送状态未知（Still sending / Delivery not confirmed），请核对原任务")
 
             # 新版 muse 在会话没有 MuseGate 视频连接时，助手会只回一段文字并给出选项
             # （「等 Muse 通道可用再生成…」/「仅本次改用内置通道生成…」），不点就永远等不到附件。
             # 视频任务里自动点「内置通道」，点了之后继续等真正的视频。
-            if (expect == "video" and option_clicks < 3 and cur_cnt > base_agent_cnt
+            if (expect == "video" and selected_option_text is None and cur_cnt > base_agent_cnt
                     and cur_txt and not has_stop and not pending_card and media_att_cnt <= base_att_cnt
                     and not self._media_quota_exhausted(cur_txt)):
                 if cur_txt == option_txt:
@@ -1884,7 +1967,7 @@ class MuseEngine:
                     option_retry_at = time.time() + 3.0
                     clicked = self._click_builtin_option()
                     if clicked:
-                        option_clicks += 1
+                        selected_option_text = cur_txt
                         option_txt, option_stable = "", 0
                         last_txt, txt_stable = "", 0
                         claim_txt, claim_since = "", 0.0
@@ -1893,6 +1976,8 @@ class MuseEngine:
             else:
                 option_txt, option_stable = "", 0
 
+            if selected_option_text is not None and cur_txt == selected_option_text:
+                continue
             refusal_source = cur_txt if cur_cnt > base_agent_cnt else (
                 tail if seen_stop and not has_stop and elapsed > 20.0 else "")
             refusal = self._media_refusal_text(refusal_source, expect)
@@ -1963,7 +2048,7 @@ class MuseEngine:
                                 raise MuseQuotaExhaustedError(f"账号视频/媒体额度已耗尽: {clean}")
                             if self._media_service_busy(cur_txt):
                                 raise MuseServiceBusyError(
-                                    f"Muse 媒体服务暂时不可用（上游过载/503），本次未生成媒体: {clean}")
+                                    f"Muse 媒体服务暂时不可用，本次未生成媒体: {clean}")
                             if re.search(
                                     r"This message couldn['’]t be displayed|"
                                     r"Message formatting couldn['’]t load|"
@@ -1987,8 +2072,8 @@ class MuseEngine:
                     and path.rstrip("/").endswith("/thread/new")
                     and cur_cnt <= base_agent_cnt and media_att_cnt <= base_att_cnt
                     and elapsed >= 180.0 and time.time() - last_activity >= 90.0):
-                raise MuseGenerationError(
-                    "Muse 未建立视频任务线程，页面在提交结束后持续无响应（已提前停止等待）")
+                raise MuseSubmissionUnknown(
+                    "发送状态未知，Muse 未建立视频任务线程，页面在提交结束后持续无响应（已提前停止等待）")
         return None
 
     # ---------------- 视频查看器 / 通道选项 ----------------
@@ -2010,7 +2095,8 @@ class MuseEngine:
         var s=v.currentSrc||v.src||'';
         if(!s||stale.indexOf(s)!==-1) return;
         // 只认查看器对话框里的视频：聊天缩略图和侧栏历史预览里的 <video> 都不算
-        if(!v.closest('[role=dialog],[aria-modal=true]')) return;
+        if(!v.closest('[role=dialog],[aria-modal=true],[data-hatch-media-lightbox]')) return;
+        if(!v.getClientRects().length || getComputedStyle(v).visibility !== 'visible') return;
         if(!(v.videoWidth>0)||!(v.videoHeight>0)) return;
         if(!(v.duration>0)||!isFinite(v.duration)) return;
         var area=v.videoWidth*v.videoHeight;
@@ -2020,50 +2106,57 @@ class MuseEngine:
     })(%s)"""
     _DIALOG_VIDEO_SRCS_JS = (
         "JSON.stringify([].slice.call(document.querySelectorAll("
-        "'[role=dialog] video,[aria-modal=true] video')).map(function(v){"
+        "'[role=dialog] video,[aria-modal=true] video,[data-hatch-media-lightbox] video')).map(function(v){"
         "return v.currentSrc||v.src||'';}))"
     )
 
-    def _open_video_viewer(self, poster_src: str, timeout: float = 25.0) -> dict | None:
+    def _open_video_viewer(self, poster_src: str, timeout: float = 25.0, stop_event=None) -> dict | None:
         """点开视频封面，在查看器里等真正可播放的 <video>；取不到就关掉查看器返回 None。"""
-        if not self.page:
+        if not self.page or timeout <= 0:
             return None
+        deadline = time.monotonic() + timeout
         observe('viewer')
         # 上一个任务若残留了查看器，它里面的旧视频不算本次结果
         try:
-            stale_raw = self.page.js(self._DIALOG_VIDEO_SRCS_JS)
+            stale_raw = self.page.js(self._DIALOG_VIDEO_SRCS_JS, timeout=timeout)
             stale = json.loads(stale_raw) if stale_raw else []
         except Exception:  # noqa: BLE001
-            stale = []
+            return None
+        stale.append(poster_src)
         try:
-            opened = self.page.js(self._OPEN_VIDEO_VIEWER_JS % json.dumps(poster_src))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or (stop_event is not None and stop_event.is_set()):
+                return None
+            opened = self.page.js(self._OPEN_VIDEO_VIEWER_JS % json.dumps(poster_src), timeout=remaining)
         except Exception as exc:  # noqa: BLE001
             opened = "error: %s" % type(exc).__name__
         if opened != "clicked":
             log.warning("视频附件只有封面，没能打开查看器（%s）", opened)
             return None
         best, stable = None, 0
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            time.sleep(0.5)
+        while time.monotonic() < deadline:
+            if stop_event is not None and stop_event.is_set():
+                break
+            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                raw = self.page.js(self._VIEWER_VIDEO_JS % json.dumps(stale))
+                raw = self.page.js(self._VIEWER_VIDEO_JS % json.dumps(stale), timeout=remaining)
                 cur = json.loads(raw) if raw else None
-            except Exception:  # noqa: BLE001
+            except Exception:
                 cur = None
             if not cur:
+                best, stable = None, 0
                 continue
             if best and cur["src"] == best["src"]:
                 stable += 1
             else:
                 best, stable = cur, 0
-            if stable >= 2:     # 同一个视频源稳定出现约 1 秒：已可取回
-                break
-        if not best:
-            self._close_viewer()
-            log.warning("查看器里没有出现可播放的视频，继续等待")
-            return None
-        return best
+            if stable >= 2:
+                return cur
+        self._close_viewer()
+        return None
 
     _BUILTIN_OPTION_JS = r"""(function(){
       var bs=[].slice.call(document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]'))
@@ -2084,55 +2177,22 @@ class MuseEngine:
       var best=hits.filter(function(e){return !hits.some(function(o){return o!==e&&e.contains(o);});})[0];
       if(!best) return '';
       if(best.disabled||best.getAttribute('aria-disabled')==='true') return 'disabled';
-      var r=best.getBoundingClientRect();
+      const label = txt(best);
       best.click();
-      return JSON.stringify({t:txt(best), x:r.left+r.width/2, y:r.top+r.height/2});
+      return JSON.stringify({clicked: true, label});
     })()"""
-    _ACTIVITY_JS = (
-        "(function(){"
-        "var bs=[].slice.call(document.querySelectorAll("
-        "'div[class*=\"hatch-chat-groupable-bubble\"]'))"
-        ".filter(function(b){return /hatch-agent-bubble-bg/.test(b.className||'');});"
-        "var lastTxt=bs.length?(bs[bs.length-1].innerText||''):'';"
-        "var stop=!!(document.querySelector('[data-testid=\"hatch-composer-stop-button\"]')"
-        "||document.querySelector('button[aria-label*=\"Stop\" i]')"
-        "||document.querySelector('button[aria-label*=\"停止\"]'));"
-        "return JSON.stringify({cnt:bs.length,len:lastTxt.length,stop:stop});})()"
-    )
 
     def _click_builtin_option(self) -> str:
-        """助手气泡里出现「改用内置通道」类选项时点它；返回被点的文字，没有则返回空串。"""
         if not self.page:
             return ""
         try:
-            before = self.page.js(self._ACTIVITY_JS) or ""
-            raw = self.page.js(self._BUILTIN_OPTION_JS) or ""
-        except Exception as exc:  # noqa: BLE001
-            log.debug("builtin option click: %s", exc)
-            return ""
-        if not raw or raw == "disabled":
-            return ""
-        try:
-            info = json.loads(raw)
-        except Exception:  # noqa: BLE001
-            return ""
-        label = (info.get("t") or "").strip()
-        time.sleep(1.5)
-        try:
-            after = self.page.js(self._ACTIVITY_JS) or ""
-        except Exception:  # noqa: BLE001
-            after = before
-        if after == before and info.get("x") is not None:
-            # JS click 没触发 React 事件：按坐标补一次真实鼠标点击
-            try:
-                for kind in ("mousePressed", "mouseReleased"):
-                    self.page.send("Input.dispatchMouseEvent",
-                                   {"type": kind, "x": info["x"], "y": info["y"],
-                                    "button": "left", "clickCount": 1})
-            except Exception as exc:  # noqa: BLE001
-                log.debug("builtin option real click: %s", exc)
-            time.sleep(1.0)
-        return label or "内置通道"
+            raw = self.page.js(self._BUILTIN_OPTION_JS)
+            if not raw or raw == "disabled":
+                return ""
+            result = json.loads(raw)
+        except Exception as exc:
+            raise MuseSubmissionUnknown("发送状态未知，选项点击回执丢失，请核对原任务") from exc
+        return result.get("label", "") if result.get("clicked") else ""
 
     @staticmethod
     def _clean_model_text(text: str, limit: int = 240) -> str:
@@ -2581,9 +2641,13 @@ class MuseEngine:
 
     def extract_bytes(self, src: str, expect: str = "image", retries: int = 4):
         last = "未知"
-        for _ in range(retries):
+        limit = getattr(self._ensure_local(), 'read_deadline', None) if expect == 'video' else None
+        for attempt in range(retries):
+            remaining = limit - time.monotonic() if limit is not None else 600
+            if remaining <= 0:
+                raise MuseResultUnavailable('未能取回文件，等待时限已到')
             raw = self.page.js(self._EXTRACT_JS % (json.dumps(src), json.dumps(expect)),
-                               await_promise=True, timeout=600)
+                               await_promise=True, timeout=remaining)
             try:
                 info = json.loads(raw) if isinstance(raw, str) else raw
             except Exception:  # noqa: BLE001
@@ -2591,7 +2655,8 @@ class MuseEngine:
             if info.get("ok"):
                 return base64.b64decode(info["b64"]), info.get("mime", ""), info.get("url", "")
             last = info.get("err", "未知")
-            time.sleep(2)
+            if attempt + 1 < retries:
+                time.sleep(min(2, max(0, limit-time.monotonic())) if limit is not None else 2)
         raise MuseGenerationError(f"未能取回生成结果: {last}")
 
     # ---------------- 原图（#62）----------------
@@ -2832,63 +2897,48 @@ class MuseEngine:
                     f"读取本地参考图失败: {type(exc).__name__}") from exc
         raise MuseGenerationError("参考图必须是 URL、Data URL、本地图片或有效 Base64")
 
-    def _clear_attachments(self):
-        """清除聊天输入框里遗留的附件缩略图（兼容中/英文 UI）。"""
-        try:
-            self.page.js(
-                "(function(){"
-                "var btns=Array.from(document.querySelectorAll('button[aria-label]')).filter(function(b){"
-                "var al=b.getAttribute('aria-label')||'';"
-                "return /remove\\s*attachment|移除附件|删除附件|移除|删除/i.test(al);"
-                "});"
-                "btns.forEach(function(b){b.click();});"
-                "Array.from(document.querySelectorAll('input[type=\"file\"]')).forEach(function(inp){inp.value='';});"
-                "return btns.length;"
-                "})()")
-            time.sleep(0.3)
-        except Exception:
-            pass
-
-    # 新版 muse 页面已没有 hatch-composer-placeholder-overlay，也不包 <form>：
-    # 输入框所在容器是 textarea 往上第二层，附件的「Remove attachment」按钮在那里。
-    # 旧结构（overlay / form）优先，新结构从 textarea 逐级向上找最近的一层。
     _COMPOSER_ROOTS_JS = """
         function __composerRoots(){
-            var ov = document.querySelector('[data-testid="hatch-composer-placeholder-overlay"]');
-            var legacy = ov ? (ov.closest('form') || ov.parentElement.parentElement.parentElement) : null;
-            if (legacy) return [legacy];
-            var ta = document.querySelector('textarea');
+            const ta = """ + _EDITOR_JS + """;
             if (!ta) return [];
-            var form = ta.closest('form');
-            if (form) return [form];
-            var out = [], el = ta.parentElement;
-            for (var i = 0; i < 4 && el && el !== document.body; i++) { out.push(el); el = el.parentElement; }
-            return out;
+            const roots = [];
+            for (let node = ta.parentElement; node && node !== document.body; node = node.parentElement) {
+                roots.push(node);
+                if (node.matches('form,main,[role=main]')) break;
+            }
+            return roots;
+        }
+        function controls(selector, accept){
+            for (const root of __composerRoots()) {
+                const hits = Array.from(root.querySelectorAll(selector)).filter(el =>
+                    !el.closest('aside,nav,[inert],[class*=chat-user-bubble],[class*="group/msg"],[class*=hatch-chat-groupable-bubble]') &&
+                    !el.parentElement.closest('[hidden],[aria-hidden=true]') && accept(el));
+                if (hits.length) return hits;
+            }
+            return [];
         }
     """
-
     _FILE_INPUT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
-        var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-        var roots = __composerRoots();
-        for (var r of roots) {
-            var hit = inputs.find(function(x){ return r.contains(x); });
-            if (hit) return hit;
-        }
-        return null;
+        const hits = controls('input[type=file]', el => !el.disabled);
+        return hits.length === 1 ? hits[0] : null;
     })()"""
+    _ATTACHMENTS_JS = _COMPOSER_ROOTS_JS + r"""
+        const buttons = controls('button[aria-label]', b => b.getClientRects().length &&
+            /remove\s*attachment|移除附件|删除附件/i.test(b.getAttribute('aria-label')));
+    """
+    _ATTACHED_COUNT_JS = "(function(){" + _ATTACHMENTS_JS + "return buttons.length;})()"
 
-    _ATTACHED_COUNT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
-        var rx = /remove\\s*attachment|移除附件|删除附件/i;
-        var bubble = '[class*=chat-user-bubble], [class*="group/msg"], [class*=hatch-chat-groupable-bubble]';
-        var roots = __composerRoots();
-        for (var r of roots) {
-            var n = Array.from(r.querySelectorAll('button[aria-label]')).filter(function(b){
-                return rx.test(b.getAttribute('aria-label') || '') && !b.closest(bubble);
-            }).length;
-            if (n) return n;
-        }
-        return 0;
-    })()"""
+    def _clear_attachments(self):
+        removed = self.page.js("(function(){" + self._ATTACHMENTS_JS + """
+            buttons.forEach(b => b.click());
+            const files = controls('input[type=file]', el => !el.disabled);
+            if (files.length === 1) files[0].value = '';
+            return buttons.length;
+        })()""")
+        if removed:
+            time.sleep(0.3)
+            if self.page.js(self._ATTACHED_COUNT_JS):
+                raise MuseGenerationError("上一轮参考素材仍在输入框内，已停止发送")
 
     _COMPOSER_ALERT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
         var rx = /too\\s+large\\s+to\\s+attach|too\\s+large\\s*\\(\\d+\\s*MP\\)|failed\\s+to\\s+attach|file\\s+size\\s+is\\s+limited|video\\s+size\\s+is\\s+limited|couldn['’]t\\s+(?:upload|attach)|unsupported\\s+file\\s+type|图片过大|文件过大|无法附加/i;
@@ -2949,17 +2999,26 @@ class MuseEngine:
                 out[file_pos] = (index, new_data, new_mime)
         return out, extra_hashes
 
-    def _set_input_files(self, paths: list[str]):
-        """用 CDP 直接把磁盘文件交给上传控件（大视频不再经 base64 注入页面）。"""
-        res = self.page.send("Runtime.evaluate", {
-            "expression": self._FILE_INPUT_JS, "returnByValue": False})
-        object_id = (res.get("result", {}).get("result", {}) or {}).get("objectId")
-        if not object_id:
-            raise MuseGenerationError("找不到上传控件，已停止生成")
-        self.page.send("DOM.setFileInputFiles",
-                       {"files": paths, "objectId": object_id}, timeout=60)
+    def _set_input_files(self, paths, deadline=float("inf"), stop_event=None):
+        limit = min(deadline, time.monotonic() + 15)
+        while time.monotonic() < limit:
+            if stop_event is not None and stop_event.is_set():
+                raise MuseGenerationError("任务已取消")
+            res = self.page.send("Runtime.evaluate", {
+                "expression": self._FILE_INPUT_JS, "returnByValue": False},
+                timeout=max(0.01, limit - time.monotonic()))
+            object_id = res.get("result", {}).get("result", {}).get("objectId")
+            if object_id:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or (stop_event is not None and stop_event.is_set()):
+                    break
+                self.page.send("DOM.setFileInputFiles", {"files": paths, "objectId": object_id},
+                               timeout=min(60, remaining))
+                return
+            time.sleep(0.2)
+        raise MuseGenerationError("未找到唯一可用的上传控件，已停止生成")
 
-    def _attach_images(self, image_data: list[str]) -> dict | None:
+    def _attach_images(self, image_data: list[str], deadline=float("inf"), stop_event=None) -> dict | None:
         """逐个附加参考素材（图片/视频/音频/文档），并确认全部进入输入框。
 
         返回 {"dir": 临时目录, "hashes": 素材 sha256 集合}；调用方在生成结束后
@@ -3012,37 +3071,22 @@ class MuseEngine:
             # A remove button proves attachment presence, not upstream processing success.
             # Wait for each file to mount before feeding the next one so rapid consecutive
             # DOM.setFileInputFiles calls do not overwrite React's in-flight upload state.
-            deadline = time.monotonic() + max(30.0, 15.0 * len(file_paths))
+            deadline = min(deadline, time.monotonic() + max(30.0, 15.0 * len(file_paths)))
             attached_count = 0
             for expected, path in enumerate(file_paths, 1):
-                try:
-                    self._set_input_files([path])
-                except MuseGenerationError:
-                    raise
-                except Exception as e:
-                    raise MuseGenerationError("附加参考素材失败，已停止生成") from e
-                retry_at = time.monotonic() + 8.0
-                retried = False
+                self._set_input_files([path], deadline, stop_event)
                 while time.monotonic() < deadline:
+                    if stop_event is not None and stop_event.is_set():
+                        raise MuseGenerationError("任务已取消")
                     attached_count = int(self.page.js(self._ATTACHED_COUNT_JS) or 0)
-                    if attached_count >= expected:
+                    if attached_count == expected:
                         break
+                    if attached_count > expected:
+                        raise MuseAttachmentRejectedError("参考素材数量异常，已停止发送")
                     alert_text = self._read_composer_alert()
                     if alert_text:
-                        time.sleep(0.5)
-                        attached_count = int(self.page.js(self._ATTACHED_COUNT_JS) or 0)
-                        if attached_count >= expected:
-                            break
                         raise MuseAttachmentRejectedError(
                             f"参考素材被 Muse 拒绝（{attached_count}/{len(file_paths)}）: {alert_text}")
-                    if not retried and time.monotonic() >= retry_at:
-                        retried = True
-                        try:
-                            self._set_input_files([path])
-                        except MuseGenerationError:
-                            raise
-                        except Exception as e:
-                            raise MuseGenerationError("附加参考素材失败，已停止生成") from e
                     time.sleep(0.3)
                 else:
                     raise MuseGenerationError(
@@ -3050,6 +3094,8 @@ class MuseEngine:
                 if expected < len(file_paths):
                     time.sleep(0.25)
             time.sleep(0.5)
+            if int(self.page.js(self._ATTACHED_COUNT_JS) or 0) != len(file_paths):
+                raise MuseAttachmentRejectedError("参考素材数量发生变化，已停止发送")
             return {"dir": upload_dir, "hashes": hashes}
         except Exception:
             shutil.rmtree(upload_dir, ignore_errors=True)
@@ -3069,7 +3115,7 @@ class MuseEngine:
         self.reset_thread(for_chat=False)
         self._scroll_bottom()
         refs = list(reference_images or ([] if not reference_image else [reference_image]))
-        upload = self._attach_images(refs) if refs else None
+        upload = self._attach_images(refs, deadline, stop_event) if refs else None
         if not refs:
             self._clear_attachments()
         try:
@@ -3086,10 +3132,30 @@ class MuseEngine:
         base = atts_before[-1] if atts_before else {}
         baseline_src = base.get("src") or ""
         base_agent_cnt = self._agent_count()
+        if stop_event is not None and stop_event.is_set():
+            raise MuseGenerationError("任务已取消")
         if time.monotonic() >= deadline:
             raise MuseGenerationError("任务准备超时，已停止发送")
-        if self._send(prompt) not in ("clicked", "enter-sent"):
-            raise MuseGenerationError("提示词发送未确认，已停止生成")
+        local = self._ensure_local()
+        local.media_deadline = deadline
+        try:
+            if self._send(prompt) not in ("clicked", "enter-sent"):
+                raise MuseSubmissionUnknown("发送状态未知，请核对原任务")
+        finally:
+            del local.media_deadline
+        try:
+            return self._receive_media(expect, deadline, on_progress, stop_event, upload_hashes, late_window,
+                                       atts_before, baseline_src, baseline_sources, base_agent_cnt)
+        except (MuseSubmissionUnknown, MuseResultUnavailable, MuseModelRefusalError,
+                MuseQuotaExhaustedError, MuseServiceBusyError, MuseAttachmentRejectedError):
+            raise
+        except Exception as exc:
+            if stop_event is not None and stop_event.is_set():
+                raise
+            raise MuseSubmissionUnknown("发送状态未知，提交后取回中断，请核对原任务") from exc
+
+    def _receive_media(self, expect, deadline, on_progress, stop_event, upload_hashes, late_window,
+                       atts_before, baseline_src, baseline_sources, base_agent_cnt):
         os.makedirs(self.cfg.media_dir, exist_ok=True)
         base_media_att_cnt = 0
         for a in atts_before:
@@ -3109,6 +3175,8 @@ class MuseEngine:
                 base_media_att_cnt += 1
         # 页面若把刚上传的素材渲染成"结果"，按哈希识别出来并继续等待真正的成品
         checking = False
+        grace = 0
+        video_signals = set()
         read_retries = 0
         while time.monotonic() < deadline:
             if stop_event is not None and stop_event.is_set():
@@ -3118,16 +3186,26 @@ class MuseEngine:
                 baseline_src, max(0, deadline - time.monotonic()), expect, on_progress=on_progress,
                 base_agent_cnt=base_agent_cnt, base_att_cnt=base_media_att_cnt,
                 stop_event=stop_event, baseline_sources=baseline_sources,
-                result_only=checking or read_retries > 0, wait_for_video=expect == 'video'
+                result_only=checking or read_retries > 0, wait_for_video=expect == 'video',
+                video_signals=video_signals
             )
             if not att and expect == 'video' and late_window and not checking:
                 checking = True
-                deadline += late_window
-                observe('checking', late_window)
+                # With only a generic reply, allow a short delivery grace period.
+                # A candidate or explicit progress keeps the full recovery window.
+                grace = late_window if video_signals or read_retries else min(45, late_window)
+                deadline += grace
+                observe('checking', grace)
+                continue
+            # A video card can first appear during the short passive check.
+            if checking and not att and 'attachment' in video_signals and grace < late_window:
+                deadline += late_window - grace
+                grace = late_window
+                observe('checking', grace)
                 continue
             if not att:
                 self._debug_dump("no-attachment")
-                raise MuseGenerationError("等待生成超时，未出现新的生成结果")
+                raise MuseSubmissionUnknown("等待生成超时，未出现新的生成结果，请核对原任务")
 
             try:
                 data = mime = url = None
@@ -3153,7 +3231,12 @@ class MuseEngine:
                     path = self._save_selected_video(selected_src, deadline, stop_event)
                 try:
                     if not data and not path:
-                        data, mime, url = self.extract_bytes(selected_src, expect=expect)
+                        local = self._ensure_local()
+                        local.read_deadline = min(deadline, time.monotonic()+60)
+                        try:
+                            data, mime, url = self.extract_bytes(selected_src, expect=expect)
+                        finally:
+                            local.read_deadline = None
                         if data and expect == 'video':
                             observe('buffered_file')
                 except Exception:  # noqa: BLE001
@@ -3205,9 +3288,10 @@ class MuseEngine:
                     if not path:
                         if read_retries >= 3:
                             raise MuseResultUnavailable('已生成但未能取回文件，请核对原任务')
-                        if not checking and late_window and deadline - time.monotonic() < 30:
+                        if grace < late_window and deadline - time.monotonic() < 30:
                             checking = True
-                            deadline += late_window
+                            deadline += late_window - grace
+                            grace = late_window
                             observe('checking', late_window)
                         delay = min(2 ** (read_retries + 1), deadline - time.monotonic())
                         if delay <= 0:

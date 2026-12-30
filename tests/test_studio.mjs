@@ -90,3 +90,113 @@ elements.vidPrompt.value = first.prompt;
 await ctx.submitCreation('video');
 assert.equal(requests.length,countBefore);
 console.log('PASS independent submissions, persistence and duplicate protection');
+
+// A slow board must never delay a completed library request.
+const fields = {};
+let releaseBoard;
+let rendered = false;
+const page = vm.createContext({
+  validDuration:ctx.validDuration, _normTaskStatus:ctx._normTaskStatus,
+  URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout,
+  document:{addEventListener(){}}, $:id=>fields[id]??={value:''},
+  api:async()=>({taskPage:{page:1},mediaPage:{page:1},tasks:[],media:[]}),
+  fetch:()=>new Promise(resolve=>{releaseBoard=resolve;}),
+  boardPage:1,cleanupCutoff:()=>0,taskPage:1,taskPageSize:20,taskSortDesc:true,_mediaPage:1,_mediaPageSize:20,_mediaKind:'',
+  watches:new Map(),backgroundTasks:new Map(),syncMediaSelection(){},watchResults(){},rememberPending(){}
+});
+vm.runInContext(readFileSync('web/js/studio.js','utf8'),page);
+page.navButton=()=>true;
+page.renderStudio=()=>{rendered=true;};
+const loaded=page.loadTasks();
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(rendered,true);
+releaseBoard({ok:false});
+await loaded;
+console.log('PASS library renders before timing board');
+
+assert.deepEqual([...ctx.splitShots(' 镜头一\r\n\n 镜头二 ')],['镜头一','镜头二']);
+vm.runInContext("library={estimates:{12:{seconds:100,count:5}}}",page);
+assert.match(page.remainingLabel({kind:'video',status:'processing',started_at:Date.now()/1000-20},6),/预计还需/);
+assert.equal(page.remainingLabel({kind:'video',status:'queued'},6),'');
+console.log('PASS shot import and elapsed-time estimates');
+
+// A dropped acknowledgement must not re-submit earlier shots or change the retry key.
+for (const name of ['vidBatch','vidShot','vidSummary','shotImport','shotLines','shotPreview',
+                    'shotConfirm','shotCancel','shotReport','shotList','retakePanel','retakeLabel']){
+  elements[name] = {value:'',dataset:{},replaceChildren(){},append(){}};
+}
+elements.vidSize.options = [{value:'21:9'}];
+elements.vidBatch.value = 'episode';
+elements.shotLines.value = 'one\r\ntwo';
+ctx.document.createElement = ()=>({});
+ctx.URLSearchParams = URLSearchParams;
+ctx.crypto = {randomUUID:()=>String(++serial)};
+ctx.confirm = ()=>true;
+ctx.watchCreation = ()=>{};
+let serial = 0;
+const attempts = [];
+ctx.api = async (url,options)=>{
+  if (url.startsWith('/admin/library?')) return {batches:{episode:{last_shot:4}}};
+  if (url==='/admin/video-batch/resume'){
+    const body=JSON.parse(options.body);
+    assert.equal(body.dry_run,true);
+    return {dry_run:true,shots:body.shots.map(({shot})=>({shot,action:'submit'}))};
+  }
+  attempts.push([JSON.parse(options.body).shot,options.headers['Idempotency-Key']]);
+  if (attempts.length===2) throw new Error('offline');
+  return {id:'result'+attempts.length};
+};
+await ctx.previewShots();
+assert.equal(attempts.length,0);
+assert.equal(elements.vidDur.disabled,true);
+await ctx.sendShots();
+assert.match(elements.shotReport.textContent,/提交暂停/);
+assert.equal(elements.shotConfirm.disabled,false);
+vm.runInContext('shotPlan=null',ctx);
+ctx.restoreImport();
+assert.equal(elements.shotLines.value,'one\ntwo');
+await ctx.sendShots();
+assert.deepEqual(attempts,[[5,'1'],[6,'2'],[6,'2']]);
+assert.equal(ctx.readStudio('shotPlan'),null);
+assert.equal(elements.vidDur.disabled,false);
+console.log('PASS preview, interrupted multi-shot submission, restored progress and stable retry key');
+
+elements.vidBatch.value='episode';
+elements.vidShot.value='1';
+elements.shotLines.value='done\nrunning\nfailed\nmissing';
+const submitted=[];
+ctx.api=async (url,opts)=>{
+  if (url.startsWith('/admin/library?')) return {batches:{episode:{last_shot:3}}};
+  if (url==='/admin/video-batch/resume') return {dry_run:true,shots:[
+    {shot:1,id:'d',action:'skip',status:'completed'},
+    {shot:2,id:'r',action:'skip',status:'processing'},
+    {shot:3,id:'f',action:'review',status:'failed'},
+    {shot:4,action:'submit',status:'missing_shot'}]};
+  submitted.push(JSON.parse(opts.body).shot);
+  return {id:'four'};
+};
+await ctx.previewShots();
+await ctx.sendShots();
+assert.deepEqual(submitted,[4]);
+console.log('PASS cross-device resume submits only missing shots');
+
+elements.vidDraftTitle={value:'sample'};
+ctx.renderPresets=()=>{};
+elements.vidPrompt.focus=()=>{};
+elements.vidBatch.value='Episode';
+elements.vidShot.value='8';
+elements.shotLines.value='intro';
+ctx.savePreset('video',false);
+ctx.savePreset('video',true);
+const [template, savedDraft]=ctx.presets('video');
+assert.equal(template.data.shot,undefined);
+assert.equal(template.data.batch,undefined);
+elements.vidBatch.value='new';
+ctx.loadPreset('video',template);
+assert.equal(elements.vidBatch.value,'new');
+ctx.loadPreset('video',savedDraft);
+assert.equal(elements.vidBatch.value,'Episode');
+assert.equal(elements.shotLines.value,'intro');
+assert.match(ctx.timingBreakdown({kind:'video',elapsed:20,queue_elapsed:3,diagnostics:{attempts:[
+  {events:{candidate:100,published:102}}]}}),/取回与保存.*2.0 秒/s);
+console.log('PASS template isolation, draft recovery, measured delivery');

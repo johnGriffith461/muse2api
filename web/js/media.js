@@ -64,6 +64,8 @@ function resetMedia(){
   $('mediaSearch').value = '';
   $('mediaDay').value = '';
   $('favoritesOnly').checked = false;
+  $('unlinkedOnly').checked = false;
+  $('expireOnly').checked = false;
   setMediaKind('');
 }
 function getFilteredMedia(){
@@ -82,23 +84,28 @@ async function toggleFavorite(button){
   } catch (e){ toast('收藏更新失败 · '+safeError(e.message),'bad'); }
   finally { button.disabled = false; }
 }
-async function downloadSelectedMedia(){
+async function downloadSelectedMedia(wholeBatch=false){
+  const batch = wholeBatch ? $('taskBatch').value : '';
   const names = [..._selectedMedia];
-  if (!names.length) return;
-  const button = $('downloadSelected');
-  const report = $('downloadReport');
-  const filename = 'muse-'+Date.now()+'.zip';
+  const group = wholeBatch ? library?.batches?.[batch] : null;
+  let count = wholeBatch ? group?.succeeded : names.length;
+  const partial = wholeBatch && count < group?.total;
+  if (!count) return;
+  const button = $(wholeBatch?'downloadBatch':'downloadSelected');
+  const report = $(wholeBatch?'batchReport':'downloadReport');
+  const filename = (batch ? batch.replace(/[^a-zA-Z0-9一-龥_-]/g,'_') : 'muse-'+Date.now())+'.zip';
   button.disabled = true;
   try {
     const handle = window.showSaveFilePicker && $('streamToDisk').checked ? await window.showSaveFilePicker({suggestedName:filename,
       types:[{description:'ZIP 压缩包',accept:{'application/zip':['.zip']}}]}) : null;
-    report.textContent = '正在打包 '+names.length+' 个文件…';
+    report.textContent = '正在打包 '+count+' 个文件…';
     const headers = {'Content-Type':'application/json'};
     if (KEY) headers.Authorization = 'Bearer '+KEY;
-    const response = await fetch('/admin/media/archive',{method:'POST',headers,body:JSON.stringify({names})});
+    const response = await fetch('/admin/media/archive',{method:'POST',headers,body:JSON.stringify(wholeBatch?{batch,partial}:{names})});
     if (!response.ok || !response.headers.get('content-type')?.startsWith('application/zip')){
       throw new Error('文件不可用或登录已过期，请刷新后重新选择');
     }
+    if (wholeBatch) count = Number(response.headers.get('X-Shot-Count')) || count;
     if (handle){
       const writable = await handle.createWritable();
       let received = 0;
@@ -108,14 +115,14 @@ async function downloadSelectedMedia(){
         controller.enqueue(chunk);
       }});
       await response.body.pipeThrough(progress).pipeTo(writable);
-      report.textContent = '已保存 '+names.length+' 个文件 · '+fmtBytes(received);
+      report.textContent = '已保存 '+count+' 个文件 · '+fmtBytes(received);
     } else {
       const link = document.createElement('a');
       link.href = URL.createObjectURL(await response.blob());
       link.download = filename;
       link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),60000);
-      report.textContent = '已交给浏览器保存 · '+names.length+' 个文件';
+      report.textContent = '已交给浏览器保存 · '+count+' 个文件';
     }
   } catch (e){
     report.textContent = e.name==='AbortError' ? '已取消下载' : '下载失败 · '+safeError(e.message);
@@ -196,7 +203,24 @@ function onMediaPageSizeChange(){
   requestPage();
 }
 
+function cleanupCutoff(){
+  const rule = metrics?.cleanup;
+  return rule?.next > Date.now()/1000 ? rule.next-rule.days*86400 : 0;
+}
+function renderSpace(){
+  const stats = library?.storage;
+  const valid = !!stats?.cutoff && stats.cutoff===cleanupCutoff();
+  $('expireOnly').disabled = !valid && !$('expireOnly').checked;
+  if (!stats) return;
+  const labels = ['媒体占用 '+fmtBytes(library.mediaBytes),'收藏 '+fmtBytes(stats.favoriteBytes)];
+  if (valid){
+    labels.push(fmtTime(metrics.cleanup.next).slice(0,16)+' 预计清理 '+stats.count+' 份',
+      '预计释放 '+fmtBytes(stats.bytes));
+  } else labels.push('等待清理计划更新');
+  $('spaceSummary').textContent = labels.join(' · ');
+}
 function renderMedia(){
+  renderSpace();
   const list = getFilteredMedia();
   const total = library?.mediaPage.total || 0;
   const pages = Math.max(1, Math.ceil(total / _mediaPageSize));
@@ -253,6 +277,7 @@ function renderMedia(){
       <div class="meta">
         <div class="nm" title="${esc(m.name)}">${esc(m.name)}</div>
         <div style="margin-top:3px">${fmtBytes(m.bytes)} · ${fmtTime(m.mtime)}</div>
+        ${task?.batch?`<button class="ghost mini media-batch" data-batch="${esc(task.batch)}">${esc(task.batch)} · 镜头 ${Number(task.shot)} · 第 ${Number(task.take||1)} 版</button>`:''}
         <div class="clamp" data-no-i18n>${esc(task?.prompt || '未关联任务')}</div>
         <div>${m.favorite ? '长期保留 · 跳过自动清理' : cleanupTime(m)}</div>
         <button class="ghost mini favorite" aria-pressed="${m.favorite}" onclick="toggleFavorite(this)">${m.favorite?'★ 已收藏':'☆ 收藏'}</button>

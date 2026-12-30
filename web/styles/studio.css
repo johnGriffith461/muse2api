@@ -106,3 +106,48 @@ nav.tabs .nav-group{padding-block:10px 4px}
 
 .diagnosis{margin:14px 0;padding:14px;border:1px solid var(--line2);border-radius:10px;background:var(--bg2);font-variant-numeric:tabular-nums}
 .diagnosis p{margin:8px 0}.diagnosis small{color:var(--muted)}
+
+.batch-fields,.batch-bar{flex-wrap:wrap;gap:12px}
+.batch-fields label{min-width:0;flex:1 1 150px}
+.batch-fields input{width:100%;min-width:0;box-sizing:border-box}
+#taskBatch{max-width:100%;text-overflow:ellipsis}
+.batch-bar [hidden]{display:none}
+#batchSummary,#batchReport{overflow-wrap:anywhere}
+
+#shotImport{margin:16px 0;padding:14px 0;border-block:1px solid var(--line)}
+#shotImport summary{cursor:pointer;font-weight:600}
+#shotImport[open] summary,#retakePanel{margin-bottom:14px}
+#shotImport label,#shotReport,#retakePanel{font-size:13px;line-height:1.7}
+#shotImport textarea{margin-top:8px}
+#shotList{max-height:260px;overflow:auto;overflow-wrap:anywhere;padding-left:24px;line-height:1.6}
+#shotList:empty{display:none}
+#shotList li{margin-bottom:8px}
+#shotImport [hidden],#retakePanel[hidden]{display:none}
+
+.shot-board,.draft-box,.media-space,.stage-time{
+  border:1px solid var(--line2);border-radius:12px;padding:14px;background:var(--bg2);margin:12px 0 18px
+}
+.shot-board h3,#takeDialog h3{margin:0;font-size:16px;overflow-wrap:anywhere}
+#boardGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px;margin-top:12px}
+.shot-cell,.batch-link{padding:14px;border-radius:10px;border:1px solid var(--line2);min-width:0;background:var(--panel)}
+.shot-cell .cover{width:100%;height:144px;display:block;margin:10px 0}
+.shot-cell .cover img{width:100%;height:100%;object-fit:contain}
+.shot-cell .actions,.draft-box .actions,#takeDialog .actions{flex-wrap:wrap;margin-top:12px}
+.shot-cell span,.media-space,.stage-time small,.batch-link span{font-size:13px;color:var(--muted)}
+.shot-cell .clamp,.batch-link b,.media-batch{overflow-wrap:anywhere;white-space:normal}
+.batch-link{display:grid;gap:10px;text-align:left}
+.batch-link progress,.stage-time progress{width:100%;accent-color:var(--accent);height:9px}
+#takeDialog{width:min(1000px,94vw);max-height:90vh;overflow:auto;background:var(--panel);border:1px solid var(--line2);color:var(--text);padding:20px;border-radius:14px;box-sizing:border-box}
+#takeDialog::backdrop{background:#050915d9}
+.take-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:16px}
+.take-pair video{width:100%;height:clamp(160px,36vh,440px);background:#05070b;border-radius:10px;display:block;margin:10px 0}
+.take-pair select,.draft-box input{color:var(--text);background:var(--panel);border:1px solid var(--line2);border-radius:8px;padding:8px;max-width:100%}
+.draft-box summary{cursor:pointer;font-weight:600}
+.preset-list>div,.media-space,.stage-time>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.preset-list>div{border-top:1px solid var(--line);padding:8px 0}
+.preset-list span,.stage-time progress{flex:1;min-width:0;overflow-wrap:anywhere}
+.media-space{justify-content:space-between;line-height:1.65}
+.media-space input{accent-color:var(--accent)}
+.stage-time>div{margin-top:10px;font-size:13px;font-variant-numeric:tabular-nums}
+.stage-time>div span:first-child{width:100px}
+@media(max-width:600px){#takeDialog{padding:10px}.take-pair{gap:6px}.take-pair video{height:190px}.shot-board{padding:10px}}

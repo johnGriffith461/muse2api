@@ -15,6 +15,7 @@
       <button class="ghost mini" onclick="goTab('cookie')">去重新登录</button>
     </div>
 
+    <div class="warnbar" id="accountHealth" role="status" style="display:none"></div>
     <div class="stats">
       <div class="stat b">
         <div class="stat-ic" aria-hidden="true">
@@ -26,13 +27,13 @@
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
         </div>
-        <div class="stat-body"><div class="k">可用</div><div class="v" id="sOk">0</div></div>
+        <div class="stat-body"><div class="k">正常</div><div class="v" id="sOk">0</div></div>
       </div>
       <div class="stat r">
         <div class="stat-ic" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </div>
-        <div class="stat-body"><div class="k">异常</div><div class="v" id="sBad">0</div></div>
+        <div class="stat-body"><div class="k">待核对</div><div class="v" id="sBad">0</div></div>
       </div>
       <div class="stat y">
         <div class="stat-ic" aria-hidden="true">
@@ -83,13 +84,13 @@
             <svg class="h-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             账号列表 <span class="tag" id="poolCount">0</span>
           </h3>
-          <span class="badge ok" id="keepaliveBadge" style="font-size:11px">● 自动保活轮转中 (30m)</span>
+          <span class="badge mute" id="keepaliveBadge" style="font-size:11px">读取检查状态…</span>
         </div>
         <div class="card-bar-right">
-          <button class="secondary" id="btnKeepaliveAll" onclick="keepaliveAll()" style="font-size:12px;padding:6px 14px">⚡ 一键保活所有账号</button>
+          <button class="secondary" id="btnKeepaliveAll" onclick="keepaliveAll()" style="font-size:12px;padding:6px 14px">批量检查</button>
         </div>
       </div>
-      <div class="hint" data-i18n="keepalive-hint">系统已开启<b>后台每 15 分钟双层静默保活（48h VM 续租 + One-Tap 30d/90d 自动免密续签）</b>与<b>多账号公平轮转（LRU）</b>；「测试」会真实打开 muse.ai 验证会话。</div>
+      <div class="hint">异常账号暂停自动检查。收到 429 或 15 分钟内至少 3 个账号出现同类异常时，整批暂停。核实后可单独测试，触发条件解除后恢复定时检查。</div>
       <div class="tblwrap"><table>
         <thead><tr>
           <th>标签</th><th>账号 ID</th><th>状态</th><th>有效期</th><th>额度</th><th data-i18n="col-enabled">启用</th><th>Cookie</th>

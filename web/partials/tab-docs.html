@@ -50,17 +50,23 @@ curl -X POST <span class="s">"BASE/v1/chat/completions"</span> \
 
       <h4>4. 生成视频并查询进度</h4>
       <p>时长为 4–30 秒的整数，画幅支持 21:9、16:9、4:3、1:1、3:4、9:16。创建后保存任务 ID，查询中断时使用同一 ID 继续查询。状态为 completed 时从 result.url 下载成片。</p>
-      <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="c"># ① 创建任务</span>
+      <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="c"># ① 创建任务。每个新任务生成一个唯一编号，重试沿用原编号</span>
+REQUEST_ID=$(python -c 'import uuid; print(uuid.uuid4())')
 curl -X POST <span class="s">"BASE/v1/videos"</span> \
+  -H <span class="s">"Idempotency-Key: $REQUEST_ID"</span> \
   -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span> \
   -H <span class="s">"Content-Type: application/json"</span> \
   -d <span class="s">'{"prompt":"一只小猫在草地上走动","duration":5,"size":"16:9"}'</span>
 <span class="c"># → {"id":"task_xxx","status":"queued"}</span>
 
-<span class="c"># ② 轮询结果</span>
-curl <span class="s">"BASE/v1/videos/task_xxx"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span>
+<span class="c"># ② 最多等待 20 秒，有结果立即返回。仍在排队或处理中时继续查询</span>
+curl <span class="s">"BASE/v1/videos/task_xxx?wait=20"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span>
 <span class="c"># → {"status":"completed","result":{"url":"/v1/media/xxx.mp4"}}</span></pre>
 
+      <p>直接传文件可用 <code>multipart/form-data</code>，填写 <code>prompt</code>，用 <code>input_reference</code> 传参考图，或重复传 <code>images</code>、<code>videos</code>、<code>audios</code>、<code>files</code>。单份最多 40 MiB，合计最多 10 份、100 MiB。</p>
+      <p>按镜头续交用 <code>POST /v1/videos/batch/resume</code>，预览示例为 <code>{"batch":"第一集","shots":[{"shot":1,"prompt":"日出"}],"dry_run":true}</code>。核对后将 <code>dry_run</code> 设为 <code>false</code> 只提交空缺镜头。已失败或文件缺失的镜头请单独复核。</p>
+      <p>断线找回任务可调用 <code>GET /v1/videos/submission</code>，携带原鉴权和 <code>Idempotency-Key</code>。提交也接受 <code>X-Idempotency-Key</code> 或 JSON 字段 <code>request_id</code>。同编号不同参数返回 409。任务记录清除后编号失效。</p>
+      <p>等待参数 <code>wait</code> 为 0–25 秒，默认立即返回。<code>next_action</code> 为 poll 时继续查原任务，download 时可通过 <code>GET /v1/videos/{id}/content</code> 取片。verify_result 表示结果待核实，请先查原任务。check_file 表示文件缺失。队列满时返回 429，按 Retry-After 等待后沿用原编号。</p>
       <h4>5. Python（openai SDK 兼容）</h4>
       <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="k">from</span> openai <span class="k">import</span> OpenAI
 <span class="k">import</span> time
@@ -72,15 +78,21 @@ r = client.images.generate(model=<span class="s">"muse-image"</span>, prompt=<sp
 <span class="k">print</span>(r.data[<span class="s">0</span>].url)
 
 <span class="c"># 生视频（走原生接口，因为是异步任务）</span>
-<span class="k">import</span> requests
-t = requests.post(<span class="s">"BASE/v1/videos"</span>, json={<span class="s">"prompt"</span>:<span class="s">"小猫走动"</span>,<span class="s">"duration"</span>:<span class="s">5</span>},
-                  headers={<span class="s">"Authorization"</span>:<span class="s">"Bearer m2a_..."</span>}).json()
-<span class="k">while</span> <span class="k">True</span>:
-    s = requests.get(<span class="s">f"BASE/v1/videos/{t['id']}"</span>,
-                     headers={<span class="s">"Authorization"</span>:<span class="s">"Bearer m2a_..."</span>}).json()
-    <span class="k">if</span> s[<span class="s">"status"</span>] <span class="k">in</span> (<span class="s">"completed"</span>,<span class="s">"succeeded"</span>,<span class="s">"failed"</span>): <span class="k">break</span>
-    time.sleep(<span class="s">5</span>)
-<span class="k">print</span>(s)</pre>
+import requests, uuid
+headers = {"Authorization": "Bearer m2a_...", "Idempotency-Key": str(uuid.uuid4())}
+videos = <span class="s">"BASE/v1/videos"</span>
+response = requests.post(videos, json={"prompt": "小猫走动", "duration": 5},
+                         headers=headers, timeout=60)
+response.raise_for_status()
+task_id = response.json()['id']
+while True:
+    response = requests.get(f"{videos}/{task_id}", params={"wait": 20},
+                            headers=headers, timeout=30)
+    response.raise_for_status()
+    result = response.json()
+    if result["status"] not in ("queued", "processing"):
+        print(result.get("next_action"), result.get("url"), result.get("error"))
+        break</pre>
 
       <h4>6. 管理接口</h4>
       <div class="tblwrap"><table>

@@ -82,6 +82,11 @@ with tempfile.TemporaryDirectory(prefix="muse-upload-check-", dir=Path.home()) a
             engine.page = page
             upload = Path(home) / "fixture.txt"
             upload.write_text("fixture file visible to the browser")
+            page.js("""document.body.insertAdjacentHTML('afterbegin','<form hidden><textarea></textarea><input type="file"></form>');
+                const file = document.getElementById('uploader');
+                file.hidden = true;
+                file.remove();
+                setTimeout(()=>document.querySelector('main section').append(file), 650)""")
             engine._set_input_files([str(upload)])
             assert page.js("document.querySelector('#uploader').files.length") == 1
             # Read content through CDP to detect inaccessible host /tmp paths under Snap.

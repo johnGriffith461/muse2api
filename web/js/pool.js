@@ -101,14 +101,50 @@ function proxyStatus(account){
   return '<div class="proxy-summary" title="' + esc(title) + '">' + esc(t(label)) + '</div>';
 }
 
+const healthLabels = {
+  healthy:'正常', login:'需要重新登录', rate_limited:'请求受限', verification:'需要人工验证',
+  restricted:'账号受限', network:'网络异常', unknown:'状态未知'
+};
+
+function healthDetails(h){
+  if (!h) return '';
+  const stamp = seconds => seconds ? esc(fmtTime(seconds)) : '未知';
+  const times = ['最近成功 ' + stamp(h.last_success)];
+  if (h.last_failure) {
+    times.push('首次异常 ' + stamp(h.first_failure), '最近异常 ' + stamp(h.last_failure),
+      '连续异常 ' + (h.failures == null ? '未知' : h.failures + ' 次'));
+    if (h.first_kind) times.push('首次原因 ' + (healthLabels[h.first_kind] || '未知'));
+  }
+  return '<details><summary>检查记录</summary>' + times.join('<br>') + '</details>';
+}
+
+function renderHealth(guard){
+  const paused = !!guard?.paused;
+  const badge = $('keepaliveBadge');
+  badge.textContent = paused ? '异常账号已暂停' : '自动检查 · 每 15 分钟';
+  badge.className = 'badge ' + (paused ? 'warn' : 'ok');
+  $('btnKeepaliveAll').disabled = false;
+  const counts = Object.entries(guard?.counts || {}).filter(([kind]) => kind !== 'healthy')
+    .map(([kind,n]) => (healthLabels[kind] || '状态未知') + ' ' + n);
+  const cause = guard?.reason === 'rate_limited' ? '检测到请求受限（429）'
+    : '多个账号集中出现“' + (healthLabels[guard?.reason] || '状态未知') + '”';
+  const alert = $('accountHealth');
+  alert.style.display = counts.length || paused ? '' : 'none';
+  alert.textContent = [counts.join(' · '), paused ? cause + '，异常账号已暂停自动检查（健康号照常保活）。请先在官网核对异常账号状态。' : '']
+    .filter(Boolean).join('。');
+}
+
 async function loadPool(){
   try{
     const d = await api('/admin/accounts');
     accounts = d.accounts || [];
     const st = d.stats || {};
     $('sTotal').textContent = st.total ?? accounts.length;
-    $('sOk').textContent    = st.healthy ?? 0;
-    $('sBad').textContent   = st.error ?? 0;
+    const guard = st.health_guard;
+    renderHealth(guard);
+    const healthy = guard ? guard.counts.healthy || 0 : st.healthy ?? 0;
+    $('sOk').textContent = healthy;
+    $('sBad').textContent = guard ? st.enabled - healthy : st.error ?? 0;
     $('sDis').textContent   = st.disabled ?? 0;
     $('poolCount').textContent = accounts.length;
     $('pAcc').className = 'pill ' + (accounts.length ? 'on' : 'off');
@@ -130,7 +166,7 @@ async function loadPool(){
       $('expWarnText').innerHTML = dead
         ? `⚠️ <b>${dead} 个账号已过期</b>，${soon.length - dead ? `另有 ${soon.length - dead} 个即将过期（${names}）` : names}。` +
           `过期的账号无法生成，请重新登录一次（约 30 秒）。`
-        : `⏳ <b>${names}</b> 的登录会话将在 3 天内到期。正常情况会自动免密续签，` +
+        : `⏳ <b>${names}</b> 的登录会话将在 3 天内到期。请在官网核对，` +
           `若到期后仍未续上，需要重新登录一次。`;
       bar.style.display = '';
     }else{
@@ -142,11 +178,12 @@ async function loadPool(){
       return;
     }
     $('poolBody').innerHTML = accounts.map(a => {
-      const ok = a.ok;
+      const health = a.health;
+      const state = health?.state || (a.ok === true ? 'healthy' : 'unknown');
+      const color = state==='healthy' ? 'ok' : state==='restricted' ? 'bad' : 'warn';
       const badge = !a.enabled ? '<span class="badge mute">已禁用</span>'
-                  : ok === true  ? '<span class="badge ok">● 可用</span>'
-                  : ok === false ? '<span class="badge bad">● 异常</span>'
-                  : '<span class="badge warn">○ 未检测</span>';
+        : '<span class="badge '+color+'">'+(healthLabels[state] || '状态未知')+'</span>';
+      const stopped = !!health?.paused;
       // 两套独立的墙：周 tokens 用尽会冻结全部能力，视频秒数只挡视频。
       // 分开显示，否则用户看到一个"冷却"根本不知道还能不能出图。
       const qcool = (a.enabled && a.quota_cooldown_left > 0)
@@ -159,7 +196,7 @@ async function loadPool(){
       return `<tr>
         <td><b>${esc(a.label)}</b><div class="mono ellip proxy-summary" title="${esc(a.proxy?.server || '默认网络')}">${esc(a.proxy?.server || '默认网络')}</div>${proxyStatus(a)}</td>
         <td class="mono">${esc(a.id)}</td>
-        <td>${badge}${qcool}${cool}${miss}</td>
+        <td>${badge}${qcool}${cool}${miss}${healthDetails(health)}</td>
         <td>${expiryBadge(a)}</td>
         <td>${quotaBadge(a)}</td>
         <td><label class="switch" title="${a.enabled ? '点击禁用' : '点击启用'}"><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="toggleAcc('${a.id}', this.checked)"><span class="slider"></span></label></td>
@@ -168,7 +205,7 @@ async function loadPool(){
         <td class="mono ellip" title="${esc(a.note||'')}"><div class="note-ellip" title="${esc(a.note||'')}">${esc(a.note || '—')}</div></td>
         <td><div class="acts">
           <button class="ghost mini act-btn" onclick="testAcc('${a.id}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>测试</span></button>
-          <button class="ghost mini act-btn" onclick="keepaliveOne('${a.id}')" title="静默刷新会话令牌与有效期"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>保活</span></button>
+          <button class="ghost mini act-btn" ${stopped ? 'disabled' : ''} onclick="keepaliveOne('${a.id}')" title="${stopped ? '检查已暂停' : '保活'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>保活</span></button>
           <button class="ghost mini act-btn" onclick="queryQuota('${a.id}', this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>额度</span></button>
           <div class="more-wrap">
             <button class="ghost mini more-trigger" type="button" aria-label="更多操作" aria-expanded="false" onclick="toggleRowMenu(event, this)">···</button>
@@ -381,13 +418,15 @@ async function keepaliveAll(){
     const r = await api('/admin/accounts/keepalive?force=true', {method:'POST'});
     if (r.status === 'busy') {
       toast('保活任务正在后台运行中，请稍候查看', 'warn');
+    } else if (r.health_guard?.paused) {
+      toast(`异常账号已暂停；健康号已检查 ${r.success_count || 0} 个，跳过 ${r.skipped_count || 0} 个`, 'warn');
     } else {
-      toast(`✓ 成功保活 ${r.refreshed_count || 0} 个账号，跳过 ${r.skipped_count || 0} 个`, 'ok');
+      toast(`检查成功 ${r.success_count || 0} 个，跳过 ${r.skipped_count || 0} 个`, 'ok');
     }
-    loadPool();
   }catch(e){ toast('保活执行失败：' + e.message, 'bad'); }
   finally{
-    if (btn) { btn.disabled = false; btn.innerText = '⚡ 一键保活所有账号'; }
+    if (btn) { btn.disabled = false; btn.innerText = '批量检查'; }
+    await loadPool();
   }
 }
 
